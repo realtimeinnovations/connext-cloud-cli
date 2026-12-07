@@ -407,10 +407,10 @@ func (app *GatewayApp) StartCollector(config map[string]any, connext ConnextInst
 	}
 	xmlPath := filepath.Join(app.CollectorDir(), collectorTemplate+".xml")
 	command, discoveryEnabled := app.collectorCommand(collectorExe, xmlPath, collectorTemplate)
-	if err := os.MkdirAll(app.LogsDir(), 0o755); err != nil {
+	if err := os.MkdirAll(app.LogsDir(), 0o700); err != nil {
 		return nil, err
 	}
-	logFile, err := os.OpenFile(app.CollectorLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	logFile, err := os.OpenFile(app.CollectorLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -525,10 +525,10 @@ func (app *GatewayApp) RunCollectorServiceWithOptions(config map[string]any, con
 	}
 	xmlPath := filepath.Join(app.CollectorDir(), collectorTemplate+".xml")
 	command, discoveryEnabled := app.collectorCommand(collectorExe, xmlPath, collectorTemplate)
-	if err := os.MkdirAll(app.LogsDir(), 0o755); err != nil {
+	if err := os.MkdirAll(app.LogsDir(), 0o700); err != nil {
 		return 0, err
 	}
-	logFile, err := os.OpenFile(app.CollectorLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	logFile, err := os.OpenFile(app.CollectorLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, err
 	}
@@ -689,7 +689,7 @@ func (app *GatewayApp) RunRoutingServiceWithOptions(config map[string]any, conne
 		"-cfgName", routingServiceConfigName(gatewayTemplate),
 		"-verbosity", "LOCAL:WARN",
 	}
-	if err := os.MkdirAll(app.LogsDir(), 0o755); err != nil {
+	if err := os.MkdirAll(app.LogsDir(), 0o700); err != nil {
 		return 0, err
 	}
 	liveView := NewRoutingLiveView(config)
@@ -708,7 +708,7 @@ func (app *GatewayApp) RunRoutingServiceWithOptions(config map[string]any, conne
 	}
 	renderer := TerminalRenderer{Out: app.Out}
 	defer func() { _ = renderer.Finish() }()
-	logFile, err := os.OpenFile(app.RoutingLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	logFile, err := os.OpenFile(app.RoutingLogPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, err
 	}
