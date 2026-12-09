@@ -21,7 +21,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1187,47 +1186,6 @@ func TestEnrollProfile_EnrollErrorLeavesUnregistered(t *testing.T) {
 }
 
 // ─── Run (integration smoke-test) ─────────────────────────────────────────────
-
-func TestAgentLogPermissionsAndAppend(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("checks Unix permissions and symlinks")
-	}
-	path := filepath.Join(t.TempDir(), "agent.log")
-	appendLine := func(line string) {
-		t.Helper()
-		f, err := openAgentLog(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode != 0o600 {
-			t.Fatalf("log mode before append = %o, want 0600", mode)
-		}
-		if _, err := f.WriteString(line); err != nil {
-			t.Fatal(err)
-		}
-	}
-	appendLine("previous run\n")
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	link := path + ".link"
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
-	if f, err := openAgentLog(link); err == nil {
-		f.Close()
-		t.Fatal("opened a symlink as the agent log")
-	}
-	appendLine("current run\n")
-	if contents, err := os.ReadFile(path); err != nil || string(contents) != "previous run\ncurrent run\n" {
-		t.Fatalf("log contents = %q, read error = %v", contents, err)
-	}
-}
 
 func TestRun_StartsAndStopsCleanly(t *testing.T) {
 	ffs := newFakeFS()

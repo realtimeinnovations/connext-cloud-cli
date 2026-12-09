@@ -174,66 +174,19 @@ func TestRequestPermissions(t *testing.T) {
 }
 
 func TestRequestPSK(t *testing.T) {
-	doer := &fakeDoer{responses: map[string]*http.Response{
-		"POST /psk": newJSONResponse(http.StatusOK, map[string]any{
-			"pskA": map[string]any{"passphrase": "1:abc", "passphraseId": 1},
-			"pskB": map[string]any{"passphrase": "2:def", "passphraseId": 2},
-		}),
-	}}
+	want := map[string]any{
+		"pskA": map[string]any{"passphrase": "1:abc", "passphraseId": 1.0},
+		"pskB": map[string]any{"passphrase": "2:def", "passphraseId": 2.0},
+	}
+	doer := &fakeDoer{responses: map[string]*http.Response{"POST /psk": newJSONResponse(http.StatusOK, want)}}
 	var out bytes.Buffer
 	runner := newRunnerWithDoer(&out, doer)
-	runner.Debug = true
 	if err := runner.RequestPSK("https://x:8443", "cert", "key", "ca", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	// With stdout selected, each passphrase appears in the requested JSON only.
-	if !strings.Contains(out.String(), "pskA") || !strings.Contains(out.String(), "pskB") {
-		t.Fatal("missing PSK slots in requested JSON")
-	}
-	if strings.Count(out.String(), "1:abc") != 1 || strings.Count(out.String(), "2:def") != 1 {
-		t.Error("expected one copy of each requested passphrase")
-	}
-}
-
-func TestRequestPSKFileModeDiagnostics(t *testing.T) {
-	dir := t.TempDir()
-	const primaryPSK, extraPSK = "primary-test-passphrase", "extra-test-passphrase"
-	doer := &fakeDoer{responses: map[string]*http.Response{
-		"POST /base/psk": newJSONResponse(http.StatusOK, map[string]any{
-			"pskA": map[string]any{"passphrase": primaryPSK, "passphraseId": 1},
-			"pskB": map[string]any{"passphrase": extraPSK, "passphraseId": 2},
-		}),
-	}}
-	var out bytes.Buffer
-	runner := newRunnerWithDoer(&out, doer)
-	runner.Debug = true
-	if err := runner.RequestPSK("https://debug-user:debug-password@x:8443/base", "cert", "key", "ca", "", dir); err != nil {
-		t.Fatal(err)
-	}
-	output := out.String()
-	for _, passphrase := range []string{primaryPSK, extraPSK} {
-		if strings.Contains(output, passphrase) {
-			t.Error("PSK diagnostics contain a passphrase")
-		}
-	}
-	var request, response bool
-	for _, line := range strings.Split(output, "\n") {
-		switch {
-		case strings.HasPrefix(line, "DEBUG request: "):
-			request = request || line == "DEBUG request: POST /psk"
-		case strings.HasPrefix(line, "DEBUG response: "):
-			response = response || line == "DEBUG response: 200 OK"
-		default:
-			continue
-		}
-		for _, endpointPart := range []string{"debug-user", "debug-password", "x:8443", "/base"} {
-			if strings.Contains(line, endpointPart) {
-				t.Error("PSK debug output contains the configured endpoint")
-			}
-		}
-	}
-	if !request || !response {
-		t.Error("missing PSK request or response status in debug output")
+	var got map[string]any
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("PSK stdout = %s, error=%v; want %v", out.Bytes(), err, want)
 	}
 }
 
@@ -355,6 +308,7 @@ func TestRenewDeviceCertHTTPError(t *testing.T) {
 // Artifact responses are external fixtures; all output paths and writes use the
 // production filesystem code, including missing parent directories.
 func TestArtifactFiles(t *testing.T) {
+	const primaryPSK, extraPSK = "0:aaaa", "1:bbbb"
 	lease := map[string]any{"notBefore": "2026-01-01T00:00:00Z", "notAfter": "2026-07-01T00:00:00Z"}
 	leaseResponse := map[string]any{"lease": lease, "serverTimeUtc": "2026-05-16T00:00:00Z"}
 	pskLease := map[string]any{"pskA": map[string]any{"lease": lease}, "pskB": map[string]any{"lease": lease}, "serverTimeUtc": "2026-05-16T00:00:00Z"}
@@ -378,8 +332,8 @@ func TestArtifactFiles(t *testing.T) {
 		{name: "permissions with lease", request: "POST /permissions", filename: "permissions.p7s", response: map[string]any{"permissionsDocSmime": "PERMISSIONS", "lease": lease, "serverTimeUtc": "2026-05-16T00:00:00Z"}, files: map[string]string{"permissions.p7s": "PERMISSIONS"}, leaseFile: "permissions.lease.json", lease: leaseResponse, run: func(r *Runner, output, _ string) error {
 			return r.RequestPermissions("https://device.test", "cert", "key", "ca", "", output)
 		}},
-		{name: "PSK", request: "POST /psk", filename: "psk.json", response: map[string]any{"pskA": map[string]any{"passphrase": "0:aaaa", "passphraseId": 0, "lease": lease}, "pskB": map[string]any{"passphrase": "1:bbbb", "passphraseId": 1, "lease": lease}, "serverTimeUtc": "2026-05-16T00:00:00Z"}, files: map[string]string{"psk_secret.key": "0:aaaa", "psk_secret_extra.key": "0:aaaa\n1:bbbb"}, leaseFile: "psk_secret.lease.json", lease: pskLease, run: func(r *Runner, output, _ string) error {
-			return r.RequestPSK("https://device.test", "cert", "key", "ca", "", output)
+		{name: "PSK", request: "POST /base/psk", filename: "psk.json", response: map[string]any{"pskA": map[string]any{"passphrase": primaryPSK, "passphraseId": 0, "lease": lease}, "pskB": map[string]any{"passphrase": extraPSK, "passphraseId": 1, "lease": lease}, "serverTimeUtc": "2026-05-16T00:00:00Z"}, files: map[string]string{"psk_secret.key": primaryPSK, "psk_secret_extra.key": primaryPSK + "\n" + extraPSK}, leaseFile: "psk_secret.lease.json", lease: pskLease, run: func(r *Runner, output, _ string) error {
+			return r.RequestPSK("https://debug-user:debug-password@device.test/base", "cert", "key", "ca", "", output)
 		}},
 		{name: "CRL", request: "GET /crl", filename: "crl.pem", text: "-----BEGIN X509 CRL-----\ntest\n-----END X509 CRL-----", files: map[string]string{"crl.pem": "-----BEGIN X509 CRL-----\ntest\n-----END X509 CRL-----"}, run: func(r *Runner, output, _ string) error {
 			return r.GetCRL("https://device.test", "cert", "key", "ca", "", output)
@@ -416,8 +370,24 @@ func TestArtifactFiles(t *testing.T) {
 				doer := &fakeDoer{responses: map[string]*http.Response{tc.request: response}}
 				var out bytes.Buffer
 				runner := newRunnerWithDoer(&out, doer)
+				checkPSK := tc.name == "PSK" && layout == "existing directory"
+				runner.Debug = checkPSK
 				if err := tc.run(runner, output, csr); err != nil {
 					t.Fatal(err)
+				}
+				if checkPSK {
+					var diagnostics []string
+					for _, line := range strings.Split(out.String(), "\n") {
+						if strings.HasPrefix(line, "DEBUG ") {
+							diagnostics = append(diagnostics, line)
+						}
+					}
+					if !reflect.DeepEqual(diagnostics, []string{"DEBUG request: POST /psk", "DEBUG response: 200 OK"}) {
+						t.Errorf("unexpected PSK debug lines: %q", diagnostics)
+					}
+					if strings.Contains(out.String(), primaryPSK) || strings.Contains(out.String(), extraPSK) {
+						t.Error("PSK file output contains a passphrase")
+					}
 				}
 				wantCount := len(tc.files)
 				if tc.leaseFile != "" {
@@ -436,7 +406,7 @@ func TestArtifactFiles(t *testing.T) {
 					if err != nil || string(data) != want {
 						t.Fatalf("%s = %q, error=%v; want %q", path, data, err, want)
 					}
-					if tc.request == "POST /psk" && layout == "existing directory" && runtime.GOOS != "windows" {
+					if checkPSK && runtime.GOOS != "windows" {
 						info, err := os.Stat(path)
 						if err != nil {
 							t.Fatal(err)
