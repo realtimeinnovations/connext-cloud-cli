@@ -9,6 +9,7 @@ package edgeprovision
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/httputil"
 )
 
 // fakeDoer mocks the http.Client used by edgeprovision.Client.  Tests record
@@ -178,11 +181,76 @@ func TestRequestPSK(t *testing.T) {
 	}}
 	var out bytes.Buffer
 	runner := newRunnerWithDoer(&out, doer)
+	runner.Debug = true
 	if err := runner.RequestPSK("https://x:8443", "cert", "key", "ca", "", ""); err != nil {
 		t.Fatal(err)
 	}
+	// With stdout selected, each passphrase appears in the requested JSON only.
 	if !strings.Contains(out.String(), "pskA") || !strings.Contains(out.String(), "pskB") {
-		t.Fatalf("unexpected output: %s", out.String())
+		t.Fatal("missing PSK slots in requested JSON")
+	}
+	if strings.Count(out.String(), "1:abc") != 1 || strings.Count(out.String(), "2:def") != 1 {
+		t.Error("expected one copy of each requested passphrase")
+	}
+}
+
+func TestRequestPSKFileModeDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	const primaryPSK, extraPSK = "primary-test-passphrase", "extra-test-passphrase"
+	doer := &fakeDoer{responses: map[string]*http.Response{
+		"POST /base/psk": newJSONResponse(http.StatusOK, map[string]any{
+			"pskA": map[string]any{"passphrase": primaryPSK, "passphraseId": 1},
+			"pskB": map[string]any{"passphrase": extraPSK, "passphraseId": 2},
+		}),
+	}}
+	var out bytes.Buffer
+	runner := newRunnerWithDoer(&out, doer)
+	runner.Debug = true
+	if err := runner.RequestPSK("https://debug-user:debug-password@x:8443/base", "cert", "key", "ca", "", dir); err != nil {
+		t.Fatal(err)
+	}
+	output := out.String()
+	for _, passphrase := range []string{primaryPSK, extraPSK} {
+		if strings.Contains(output, passphrase) {
+			t.Error("PSK diagnostics contain a passphrase")
+		}
+	}
+	var request, response bool
+	for _, line := range strings.Split(output, "\n") {
+		switch {
+		case strings.HasPrefix(line, "DEBUG request: "):
+			request = request || line == "DEBUG request: POST /psk"
+		case strings.HasPrefix(line, "DEBUG response: "):
+			response = response || line == "DEBUG response: 200 OK"
+		default:
+			continue
+		}
+		for _, endpointPart := range []string{"debug-user", "debug-password", "x:8443", "/base"} {
+			if strings.Contains(line, endpointPart) {
+				t.Error("PSK debug output contains the configured endpoint")
+			}
+		}
+	}
+	if !request || !response {
+		t.Error("missing PSK request or response status in debug output")
+	}
+}
+
+func TestRequestPSKErrorOmitsServerText(t *testing.T) {
+	const passphrase = "error-test-passphrase"
+	resp := newJSONResponse(http.StatusForbidden, map[string]string{"error": passphrase})
+	resp.Status = "403 " + passphrase
+	doer := &fakeDoer{responses: map[string]*http.Response{"POST /psk": resp}}
+	var out bytes.Buffer
+	runner := newRunnerWithDoer(&out, doer)
+	runner.Debug = true
+	err := runner.RequestPSK("https://x:8443", "cert", "key", "ca", "", t.TempDir())
+	var statusErr *httputil.StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusForbidden {
+		t.Fatal("expected a typed HTTP 403 error")
+	}
+	if strings.Contains(out.String(), passphrase) || strings.Contains(err.Error(), passphrase) {
+		t.Error("PSK error diagnostics contain server text")
 	}
 }
 

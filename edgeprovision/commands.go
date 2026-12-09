@@ -20,13 +20,15 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/httputil"
 )
 
+const pskPath = "/psk"
+
 // Runner executes agent commands against the Provisioning Service API.
 // One Runner is created at startup and shared across subcommands; each
 // command builds its own Client on demand (mTLS or plain) because cert/key/ca
 // and base URL come from the user on the command line.
 type Runner struct {
 	Out io.Writer
-	// Debug, when true, logs every HTTP request and response body to Out.
+	// Debug logs HTTP requests and responses to Out, omitting PSK bodies.
 	Debug bool
 
 	// Injectable file I/O for testability — mirrors commands.Runner.
@@ -274,9 +276,17 @@ func (runner *Runner) RequestPSK(url, certFile, keyFile, caFile, serverAddr, out
 	if err != nil {
 		return err
 	}
-	resp, err := client.Post("/psk", map[string]any{})
+	resp, err := client.Post(pskPath, map[string]any{})
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		// A PSK error body can also contain passphrases. Keep the status for
+		// callers such as agent failover without copying server text to a log.
+		_ = resp.Body.Close()
+		statusErr := &httputil.StatusError{StatusCode: resp.StatusCode, Message: "PSK request failed"}
+		_, _ = fmt.Fprintf(runner.Out, "Error: %s\n", statusErr)
+		return statusErr
 	}
 	if output == "" {
 		return runner.emitJSON(resp)

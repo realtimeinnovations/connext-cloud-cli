@@ -184,10 +184,9 @@ func (a *Agent) renewPSKAt80(p *profile, url, cert, key, ca, output string) (psk
 	savedStr := pskFirstLine(savedPrimary)
 	receivedStr := pskFirstLine(receivedPrimary)
 	if receivedStr != savedStr {
-		a.emitf(catPSK, tui.LogInfo,
-			"psk 80%%: WARNING: server primary (%q) differs from local primary (%q) — "+
-				"server has already rotated; keeping server value service=%s participant=%s",
-			receivedStr, savedStr, p.serviceID, p.participantID)
+		a.emitf(catPSK, tui.LogWarn,
+			"psk 80%%: server has already rotated; keeping server primary service=%s participant=%s",
+			p.serviceID, p.participantID)
 		// Prepend the old primary so any peers still using it can decrypt.
 		// Deduplicate and limit to 2 entries to prevent cascading corruption.
 		extraData, _ := a.ReadFile(extraPath)
