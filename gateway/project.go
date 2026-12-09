@@ -383,7 +383,7 @@ func (app *GatewayApp) collectorCommand(executable string, xmlPath string, colle
 	command := []string{
 		executable,
 		"-cfgFile", xmlPath,
-		"-cfgName", collectorTemplate,
+		"-cfgName", templateXMLName(collectorTemplate),
 		"-locationTag", collectorTemplate,
 	}
 	enabled := app.CollectorDiscoverySupportFunc != nil && app.CollectorDiscoverySupportFunc(executable)
@@ -686,7 +686,7 @@ func (app *GatewayApp) RunRoutingServiceWithOptions(config map[string]any, conne
 	command := []string{
 		RoutingExecutable(connext.Path),
 		"-cfgFile", xmlPath,
-		"-cfgName", routingServiceConfigName(gatewayTemplate),
+		"-cfgName", templateXMLName(gatewayTemplate) + "_gateway",
 		"-verbosity", "LOCAL:WARN",
 	}
 	if err := os.MkdirAll(app.LogsDir(), 0o755); err != nil {
@@ -909,8 +909,8 @@ done:
 	return 0, nil
 }
 
-func routingServiceConfigName(gatewayTemplate string) string {
-	return strings.ReplaceAll(gatewayTemplate, "-", "_") + "_gateway"
+func templateXMLName(templateName string) string {
+	return strings.ReplaceAll(templateName, "-", "_")
 }
 
 func (app *GatewayApp) routingEnv() []string {
