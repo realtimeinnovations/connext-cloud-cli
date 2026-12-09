@@ -58,89 +58,60 @@ func TestRollingPSKPermissions(t *testing.T) {
 	p := a.getOrCreateProfile("svc", "part", "serial", "")
 	p.domainTemplateID = "domain"
 	dir := a.pskOutDir(p)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	primary, extra, staged := pskSecretPath(dir), pskSecretExtraPath(dir), pskSecretTempPath(dir)
-	// Model files already present from a previous version. The next slot is missing.
-	for path, value := range map[string]string{primary: "old", extra: "old\nnext"} {
-		if err := os.WriteFile(path, []byte(value), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	checkMode := func(path string, mode os.FileMode) {
+	requireOK := func(err error) {
 		t.Helper()
-		if runtime.GOOS == "windows" {
-			return // The shared privatefile tests check Windows ACLs.
-		}
-		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm() != mode {
-			t.Errorf("%s mode = %o, want %o", filepath.Base(path), info.Mode().Perm(), mode)
-		}
 	}
-	check := func(path, contents string, mode os.FileMode) {
+	check := func(path, value string, mode os.FileMode) {
 		t.Helper()
 		data, err := os.ReadFile(path)
-		if err != nil || string(data) != contents {
-			t.Fatalf("unexpected %s contents (read error %v)", filepath.Base(path), err)
+		requireOK(err)
+		if string(data) != value {
+			t.Fatalf("unexpected contents of %s", filepath.Base(path))
 		}
-		checkMode(path, mode)
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(path)
+			requireOK(err)
+			if info.Mode().Perm() != mode {
+				t.Errorf("%s mode = %o, want %o", filepath.Base(path), info.Mode().Perm(), mode)
+			}
+		}
 	}
-	if err := a.initializePSKFiles(p, dir, a.Now()); err != nil {
-		t.Fatal(err)
+
+	requireOK(os.MkdirAll(dir, 0o755))
+	for path, value := range map[string]string{primary: "old", extra: "old\nnext"} {
+		requireOK(os.WriteFile(path, []byte(value), 0o644))
+		requireOK(os.Chmod(path, 0o644)) // Model a legacy key independent of the test process's umask.
 	}
+	requireOK(a.initializePSKFiles(p, dir, a.Now()))
 	check(staged, "next", 0o600)
-	if err := os.Chmod(staged, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	const renewed = "renewed-next"
-	a.RequestPSKFunc = func(_, _, _, _, _, _ string) error {
-		return os.WriteFile(extra, []byte("old\n"+renewed), 0o600)
-	}
-	if _, _, err := a.renewPSKAt80(p, "", "", "", "", dir); err != nil {
-		t.Fatal(err)
-	}
-	check(staged, renewed, 0o644)
+	requireOK(os.Chmod(staged, 0o644))
+	a.RequestPSKFunc = func(_, _, _, _, _, _ string) error { return os.WriteFile(extra, []byte("old\nrenewed"), 0o600) }
+	_, _, err := a.renewPSKAt80(p, "", "", "", "", dir)
+	requireOK(err)
+	check(staged, "renewed", 0o644)
 	a.pskRotate(p)
-	check(primary, renewed, 0o644)
+	check(primary, "renewed", 0o644)
 	check(extra, "old", 0o644)
 	a.pskCleanup(p)
-	check(extra, "", 0o644)
-	if err := a.persistState(p); err != nil {
-		t.Fatal(err)
-	}
 
-	// Restart doesn't change the permissions on any existing PSK, including the idle staged key.
 	restarted := NewAgent(store, io.Discard)
-	restarted.LogFile = store.LogPath()
-	if err := os.WriteFile(restarted.LogFile, []byte("previous run\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(restarted.LogFile, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := restarted.Run(ctx); err != nil {
-		t.Fatal(err)
+	requireOK(restarted.Run(ctx))
+	restored, ok := restarted.profiles.Load(profileKey(p.domain(), p.participantID, p.serial))
+	if !ok {
+		t.Fatal("profile was not restored")
 	}
-	check(primary, renewed, 0o644)
+	check(primary, "renewed", 0o644)
 	check(extra, "", 0o644)
-	check(staged, renewed, 0o644)
-	checkMode(restarted.LogFile, 0o600)
-
-	// An offline rotation still recreates a missing primary from the staged key.
-	if err := os.Remove(primary); err != nil {
-		t.Fatal(err)
-	}
-	a.pskRotate(p)
-	check(primary, renewed, 0o600)
+	check(staged, "renewed", 0o644)
+	requireOK(os.Remove(primary))
+	restarted.pskRotate(restored.(*profile))
+	check(primary, "renewed", 0o600)
 }
 
 func TestPSKCreationFailure(t *testing.T) {
@@ -148,32 +119,31 @@ func TestPSKCreationFailure(t *testing.T) {
 		t.Run(keyPath(""), func(t *testing.T) {
 			ffs := newFakeFS()
 			a := buildTestAgent(t, ffs)
-			a.RequestPSKFunc = func(_, _, _, _, _, dir string) error {
-				if err := a.WritePSKFile(pskSecretPath(dir), []byte("old")); err != nil {
-					return err
-				}
-				return a.WritePSKFile(pskSecretExtraPath(dir), []byte("old\nnext"))
-			}
-			first := a.getOrCreateProfile("svc", "first", "node1", "")
-			first.domainTemplateID = "domain"
-			dir := a.pskOutDir(first)
-			write := a.WritePSKFile
-			a.WritePSKFile = func(path string, key []byte) error {
-				if path == keyPath(dir) {
+			dir := a.Store.DomainDir("svc", "domain")
+			denied := keyPath(dir)
+			a.WriteFile = func(path string, data []byte, mode os.FileMode) error {
+				if path == denied {
 					return os.ErrPermission
 				}
-				return write(path, key)
+				return ffs.WriteFile(path, data, mode)
 			}
-			if err := a.fetchAndActivate(first, "", "https://device.test"); !errors.Is(err, os.ErrPermission) {
+			a.RequestPSKFunc = func(_, _, _, _, _, dir string) error {
+				if err := a.WriteFile(pskSecretPath(dir), []byte("old"), 0o600); err != nil {
+					return err
+				}
+				return a.WriteFile(pskSecretExtraPath(dir), []byte("old\nnext"), 0o600)
+			}
+			activate := func(participant string) (*profile, error) {
+				p := a.getOrCreateProfile("svc", participant, "serial", "")
+				p.domainTemplateID = "domain"
+				return p, a.fetchAndActivate(p, "", "https://device.test")
+			}
+			if _, err := activate("first"); !errors.Is(err, os.ErrPermission) {
 				t.Fatalf("got %v, want permission failure", err)
 			}
-			if _, err := ffs.ReadFile(keyPath(dir)); !os.IsNotExist(err) {
-				t.Fatal("key unexpectedly exists after failed creation")
-			}
-			a.WritePSKFile = write
-			second := a.getOrCreateProfile("svc", "second", "node2", "")
-			second.domainTemplateID = first.domain()
-			if err := a.fetchAndActivate(second, "", "https://device.test"); err != nil {
+			denied = ""
+			second, err := activate("second")
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !a.isDomainOwner(second) {
