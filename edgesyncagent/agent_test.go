@@ -212,6 +212,7 @@ func buildTestAgent(t *testing.T, ffs *fakeFS) *Agent {
 		return os.ReadFile(path)
 	}
 	a.WriteFile = ffs.WriteFile
+	a.WritePSKFile = func(path string, data []byte) error { return ffs.WriteFile(path, data, 0o600) }
 	a.MkdirAll = ffs.MkdirAll
 	a.ReadDir = ffs.ReadDir
 	a.RemoveFile = func(path string) error {

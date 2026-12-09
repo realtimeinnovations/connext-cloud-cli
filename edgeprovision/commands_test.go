@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -434,6 +435,15 @@ func TestArtifactFiles(t *testing.T) {
 					data, err := os.ReadFile(path)
 					if err != nil || string(data) != want {
 						t.Fatalf("%s = %q, error=%v; want %q", path, data, err, want)
+					}
+					if tc.request == "POST /psk" && layout == "existing directory" && runtime.GOOS != "windows" {
+						info, err := os.Stat(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if mode := info.Mode().Perm(); mode != 0o600 {
+							t.Errorf("%s mode = %o, want 0600", name, mode)
+						}
 					}
 					if !strings.Contains(out.String(), path) {
 						t.Errorf("saved path missing from output: %s", path)

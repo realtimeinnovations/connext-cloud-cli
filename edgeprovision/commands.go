@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/httputil"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/privatefile"
 )
 
 const pskPath = "/psk"
@@ -36,6 +37,9 @@ type Runner struct {
 	WriteFile func(string, []byte, os.FileMode) error
 	MkdirAll  func(string, os.FileMode) error
 
+	// Create new files containing PSKs with owner-only access.
+	WritePrivateFile func(string, []byte) error
+
 	// Client factories — overridable in tests with a fake Doer.
 	NewClient     func(baseURL string) *Client
 	NewMTLSClient func(baseURL, certFile, keyFile, caFile, serverAddr string) (*Client, error)
@@ -52,6 +56,8 @@ func NewRunner(out io.Writer) *Runner {
 		MkdirAll:      os.MkdirAll,
 		NewClient:     NewClient,
 		NewMTLSClient: NewMTLSClient,
+
+		WritePrivateFile: privatefile.WriteFile,
 	}
 }
 
@@ -330,11 +336,14 @@ func (runner *Runner) RequestPSK(url, certFile, keyFile, caFile, serverAddr, out
 	}
 
 	outDir := pskOutputDir(output)
+	if err := runner.MkdirAll(filepath.Clean(outDir), 0o755); err != nil {
+		return err
+	}
 
 	// psk_secret.key — active passphrase (psk_a, or lowest-id fallback).
 	if len(slots) > 0 {
 		primaryDest := filepath.Join(outDir, "psk_secret.key")
-		if err := runner.saveToFile(primaryDest, []byte(primarySlot.passphrase)); err != nil {
+		if err := runner.WritePrivateFile(primaryDest, []byte(primarySlot.passphrase)); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(runner.Out, "PSK primary passphrase saved to %s\n", primaryDest)
@@ -357,7 +366,7 @@ func (runner *Runner) RequestPSK(url, certFile, keyFile, caFile, serverAddr, out
 		}
 	}
 	extraDest := filepath.Join(outDir, "psk_secret_extra.key")
-	if err := runner.saveToFile(extraDest, []byte(strings.Join(passphrases, "\n"))); err != nil {
+	if err := runner.WritePrivateFile(extraDest, []byte(strings.Join(passphrases, "\n"))); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(runner.Out, "PSK extra passphrases saved to %s\n", extraDest)
