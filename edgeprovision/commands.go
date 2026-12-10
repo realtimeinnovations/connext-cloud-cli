@@ -20,13 +20,15 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/httputil"
 )
 
+const pskPath = "/psk"
+
 // Runner executes agent commands against the Provisioning Service API.
 // One Runner is created at startup and shared across subcommands; each
 // command builds its own Client on demand (mTLS or plain) because cert/key/ca
 // and base URL come from the user on the command line.
 type Runner struct {
 	Out io.Writer
-	// Debug, when true, logs every HTTP request and response body to Out.
+	// Debug logs HTTP requests and responses to Out, omitting PSK bodies.
 	Debug bool
 
 	// Injectable file I/O for testability — mirrors commands.Runner.
@@ -274,9 +276,17 @@ func (runner *Runner) RequestPSK(url, certFile, keyFile, caFile, serverAddr, out
 	if err != nil {
 		return err
 	}
-	resp, err := client.Post("/psk", map[string]any{})
+	resp, err := client.Post(pskPath, map[string]any{})
 	if err != nil {
 		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		// A PSK error body can also contain passphrases. Keep the status for
+		// callers such as agent failover without copying server text to a log.
+		_ = resp.Body.Close()
+		statusErr := &httputil.StatusError{StatusCode: resp.StatusCode, Message: "PSK request failed"}
+		_, _ = fmt.Fprintf(runner.Out, "Error: %s\n", statusErr)
+		return statusErr
 	}
 	if output == "" {
 		return runner.emitJSON(resp)
@@ -320,11 +330,14 @@ func (runner *Runner) RequestPSK(url, certFile, keyFile, caFile, serverAddr, out
 	}
 
 	outDir := pskOutputDir(output)
+	if err := runner.MkdirAll(filepath.Clean(outDir), 0o755); err != nil {
+		return err
+	}
 
 	// psk_secret.key — active passphrase (psk_a, or lowest-id fallback).
 	if len(slots) > 0 {
 		primaryDest := filepath.Join(outDir, "psk_secret.key")
-		if err := runner.saveToFile(primaryDest, []byte(primarySlot.passphrase)); err != nil {
+		if err := runner.WriteFile(primaryDest, []byte(primarySlot.passphrase), 0o600); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(runner.Out, "PSK primary passphrase saved to %s\n", primaryDest)
@@ -347,7 +360,7 @@ func (runner *Runner) RequestPSK(url, certFile, keyFile, caFile, serverAddr, out
 		}
 	}
 	extraDest := filepath.Join(outDir, "psk_secret_extra.key")
-	if err := runner.saveToFile(extraDest, []byte(strings.Join(passphrases, "\n"))); err != nil {
+	if err := runner.WriteFile(extraDest, []byte(strings.Join(passphrases, "\n")), 0o600); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(runner.Out, "PSK extra passphrases saved to %s\n", extraDest)

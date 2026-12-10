@@ -72,7 +72,7 @@ func pskSecretLeasePath(outDir string) string { return filepath.Join(outDir, "ps
 //
 // It also populates the PSK phase timer entries in p and sets p.pskBNotAfter
 // and p.pskBaseTTL.  p.mu must NOT be held by the caller.
-func (a *Agent) initializePSKFiles(p *profile, outDir string, enrolledAt time.Time) {
+func (a *Agent) initializePSKFiles(p *profile, outDir string, enrolledAt time.Time) error {
 	extraPath := pskSecretExtraPath(outDir)
 	tempPath := pskSecretTempPath(outDir)
 	leasePath := pskSecretLeasePath(outDir)
@@ -82,22 +82,28 @@ func (a *Agent) initializePSKFiles(p *profile, outDir string, enrolledAt time.Ti
 	// "invalid format for the pre-shared secret passphrases".
 	primaryPath := pskSecretPath(outDir)
 	if data, err := a.ReadFile(primaryPath); err == nil {
-		_ = a.WriteFile(primaryPath, []byte(pskFirstLine(data)), 0o644)
+		if err := a.WriteFile(primaryPath, []byte(pskFirstLine(data)), 0o600); err != nil {
+			return err
+		}
 	}
 
 	// Extract sB (second line of psk_secret_extra.key) and store it as psk_secret_temp.key
 	// so pskRotate can apply it at the 100% phase without contacting the server.
 	if data, err := a.ReadFile(extraPath); err == nil {
 		sB := pskSecondLine(data)
-		_ = a.WriteFile(tempPath, []byte(sB), 0o644)
+		if err := a.WriteFile(tempPath, []byte(sB), 0o600); err != nil {
+			return err
+		}
 	}
 	// Set extra to sB (the staged next primary) so extra is non-empty and
 	// holds the upcoming key.  This satisfies the protocol invariant:
 	// primary=sA, extra=sB (the next key, never the same as primary).
+	var nextPrimary string
 	if tempData, err := a.ReadFile(tempPath); err == nil {
-		_ = a.WriteFile(extraPath, []byte(pskFirstLine(tempData)), 0o644)
-	} else {
-		_ = a.WriteFile(extraPath, []byte{}, 0o644)
+		nextPrimary = pskFirstLine(tempData)
+	}
+	if err := a.WriteFile(extraPath, []byte(nextPrimary), 0o600); err != nil {
+		return err
 	}
 
 	// Read individual slot leases to set up phase timers.
@@ -135,6 +141,7 @@ func (a *Agent) initializePSKFiles(p *profile, outDir string, enrolledAt time.Ti
 	// Store sB's window so pskRotate can hand it to the next cycle.
 	p.pskBNotAfter = pskB.notAfter
 	p.pskBNotBefore = pskB.notBefore
+	return nil
 }
 
 // renewPSKAt80 executes the 80% phase of the PSK rolling-key protocol.
@@ -184,10 +191,9 @@ func (a *Agent) renewPSKAt80(p *profile, url, cert, key, ca, output string) (psk
 	savedStr := pskFirstLine(savedPrimary)
 	receivedStr := pskFirstLine(receivedPrimary)
 	if receivedStr != savedStr {
-		a.emitf(catPSK, tui.LogInfo,
-			"psk 80%%: WARNING: server primary (%q) differs from local primary (%q) — "+
-				"server has already rotated; keeping server value service=%s participant=%s",
-			receivedStr, savedStr, p.serviceID, p.participantID)
+		a.emitf(catPSK, tui.LogWarn,
+			"psk 80%%: server has already rotated; keeping server primary service=%s participant=%s",
+			p.serviceID, p.participantID)
 		// Prepend the old primary so any peers still using it can decrypt.
 		// Deduplicate and limit to 2 entries to prevent cascading corruption.
 		extraData, _ := a.ReadFile(extraPath)
@@ -195,12 +201,16 @@ func (a *Agent) renewPSKAt80(p *profile, url, cert, key, ca, output string) (psk
 		if len(augmented) > 2 {
 			augmented = augmented[len(augmented)-2:]
 		}
-		_ = a.WriteFile(extraPath, []byte(strings.Join(augmented, "\n")), 0o644)
+		if err := a.WriteFile(extraPath, []byte(strings.Join(augmented, "\n")), 0o600); err != nil {
+			return pskA, pskB, err
+		}
 	}
 	// Normalize psk_secret.key to a single clean line regardless of rotation
 	// path — DDS rejects any trailing newline or multi-line content.
 	currentPrimary := pskFirstLine(receivedPrimary)
-	_ = a.WriteFile(primaryPath, []byte(currentPrimary), 0o644)
+	if err := a.WriteFile(primaryPath, []byte(currentPrimary), 0o600); err != nil {
+		return pskA, pskB, err
+	}
 
 	// 4. Extract sB (second line of psk_secret_extra.key) and stage it in psk_secret_temp.key
 	//    so pskRotate can apply it at 100% without a server call.
@@ -210,9 +220,7 @@ func (a *Agent) renewPSKAt80(p *profile, url, cert, key, ca, output string) (psk
 	}
 	// Stage sB as a single line — pskRotate must never receive multi-line content.
 	nextPrimary := pskFirstLine([]byte(pskSecondLine(extraData)))
-	if err := a.WriteFile(tempPath, []byte(nextPrimary), 0o644); err != nil {
-		a.emitf(catPSK, tui.LogWarn, "psk 80%%: writing psk_secret_temp.key: %v", err)
-	}
+	stageErr := a.WriteFile(tempPath, []byte(nextPrimary), 0o600)
 
 	// Strip the current primary from extra so primary and extra never share the
 	// same key, and extra never exceeds 2 entries.
@@ -227,7 +235,12 @@ func (a *Agent) renewPSKAt80(p *profile, url, cert, key, ca, output string) (psk
 	if len(filteredLines) > 2 {
 		filteredLines = filteredLines[len(filteredLines)-2:]
 	}
-	_ = a.WriteFile(extraPath, []byte(strings.Join(filteredLines, "\n")), 0o644)
+	if err := a.WriteFile(extraPath, []byte(strings.Join(filteredLines, "\n")), 0o600); err != nil {
+		return pskA, pskB, err
+	}
+	if stageErr != nil {
+		return pskA, pskB, fmt.Errorf("psk 80%%: writing psk_secret_temp.key: %w", stageErr)
+	}
 
 	// Return psk_a's window for the 80%-threshold timer and psk_b's window
 	// so the caller can correctly advance the staged-key state for the next cycle.
@@ -255,7 +268,7 @@ func (a *Agent) pskRotate(p *profile) {
 	oldPrimaryData, _ := a.ReadFile(pskSecretPath(outDir))
 	oldPrimary := pskFirstLine(oldPrimaryData)
 
-	if err := a.WriteFile(pskSecretPath(outDir), []byte(nextPrimary), 0o644); err != nil {
+	if err := a.WriteFile(pskSecretPath(outDir), []byte(nextPrimary), 0o600); err != nil {
 		a.emitf(catPSK, tui.LogWarn, "psk_rotate: writing psk_secret.key service=%s participant=%s: %v",
 			p.serviceID, p.participantID, err)
 		return
@@ -264,7 +277,9 @@ func (a *Agent) pskRotate(p *profile) {
 	// Set extra to sA so peers still using the old primary can decrypt during
 	// the 100%–120% overlap window.  extra ≠ primary by construction.
 	if oldPrimary != "" {
-		_ = a.WriteFile(pskSecretExtraPath(outDir), []byte(oldPrimary), 0o644)
+		if err := a.WriteFile(pskSecretExtraPath(outDir), []byte(oldPrimary), 0o600); err != nil {
+			a.emitf(catPSK, tui.LogWarn, "psk_rotate: writing previous primary to overlap service=%s participant=%s: %v", p.serviceID, p.participantID, err)
+		}
 	}
 
 	a.emitf(catPSK, tui.LogGood, "psk_rotate: seed rotated to sB service=%s participant=%s",
@@ -310,7 +325,7 @@ func (a *Agent) pskRotate(p *profile) {
 // using it, so the overlap entry (set by pskRotate) is no longer needed.
 func (a *Agent) pskCleanup(p *profile) {
 	outDir := a.pskOutDir(p)
-	if err := a.WriteFile(pskSecretExtraPath(outDir), []byte{}, 0o644); err != nil {
+	if err := a.WriteFile(pskSecretExtraPath(outDir), []byte{}, 0o600); err != nil {
 		a.emitf(catPSK, tui.LogWarn, "psk_cleanup: clearing psk_secret_extra.key service=%s participant=%s: %v",
 			p.serviceID, p.participantID, err)
 		return

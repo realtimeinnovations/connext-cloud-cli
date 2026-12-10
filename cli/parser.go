@@ -1964,7 +1964,7 @@ func newEdgeSyncCommand(runtime *app.Runtime) *cobra.Command {
 	cmd.PersistentFlags().StringVar(&domainID, "domain-tpl-id", "", "Domain Template ID")
 	cmd.PersistentFlags().StringVar(&participantID, "participant-tpl-id", "", "Participant Template ID")
 	cmd.PersistentFlags().StringVar(&serial, "deployment-name", "", "Identifier of the deployment unit (node id; selects the store slot); auto-detected from the local serial number for agent enrollment if omitted")
-	cmd.PersistentFlags().BoolVar(&debug, "debug", false, "Log HTTP request and response bodies to stdout (or to --log-file for the agent subcommand)")
+	cmd.PersistentFlags().BoolVar(&debug, "debug", false, "Log HTTP diagnostics to stdout (or to --log-file for the agent subcommand). PSK requests log only the method, /psk, and HTTP status")
 
 	// All edge-sync endpoints use mTLS and require certificate verification.
 	cmd.PersistentPreRunE = func(c *cobra.Command, args []string) error {
