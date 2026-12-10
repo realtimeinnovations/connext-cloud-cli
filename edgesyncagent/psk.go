@@ -220,9 +220,7 @@ func (a *Agent) renewPSKAt80(p *profile, url, cert, key, ca, output string) (psk
 	}
 	// Stage sB as a single line — pskRotate must never receive multi-line content.
 	nextPrimary := pskFirstLine([]byte(pskSecondLine(extraData)))
-	if err := a.WriteFile(tempPath, []byte(nextPrimary), 0o600); err != nil {
-		return pskA, pskB, fmt.Errorf("psk 80%%: writing psk_secret_temp.key: %w", err)
-	}
+	stageErr := a.WriteFile(tempPath, []byte(nextPrimary), 0o600)
 
 	// Strip the current primary from extra so primary and extra never share the
 	// same key, and extra never exceeds 2 entries.
@@ -239,6 +237,9 @@ func (a *Agent) renewPSKAt80(p *profile, url, cert, key, ca, output string) (psk
 	}
 	if err := a.WriteFile(extraPath, []byte(strings.Join(filteredLines, "\n")), 0o600); err != nil {
 		return pskA, pskB, err
+	}
+	if stageErr != nil {
+		return pskA, pskB, fmt.Errorf("psk 80%%: writing psk_secret_temp.key: %w", stageErr)
 	}
 
 	// Return psk_a's window for the 80%-threshold timer and psk_b's window
