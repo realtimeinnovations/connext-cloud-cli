@@ -227,7 +227,7 @@ func TestStartCollectorLaunchesProcess(t *testing.T) {
 	if err := os.MkdirAll(collectorDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(collectorDir, "coll1.xml"), []byte("<collector/>"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(collectorDir, "edge-collector.xml"), []byte(`<dds><collector_service name="edge_collector"/></dds>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	install := filepath.Join(tmpDir, ".rti", "rticloud", "installations", "7.7.0.1", "linux_x64", "rti_connext_dds-7.7.0")
@@ -249,7 +249,7 @@ func TestStartCollectorLaunchesProcess(t *testing.T) {
 	app := NewGatewayApp(tmpDir, &out)
 	app.CollectorDiscoverySupportFunc = func(string) bool { return true }
 	app.Now = func() time.Time { return time.Date(2026, 7, 28, 22, 14, 12, 0, time.UTC) }
-	config := map[string]any{"observability": "obs", "templates": map[string]any{"collector": "coll1"}}
+	config := map[string]any{"observability": "obs", "templates": map[string]any{"collector": "edge-collector"}}
 	cmd, err := app.StartCollector(config, ConnextInstall{Path: install, Version: "7.7.0"}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -293,9 +293,9 @@ func TestStartCollectorLaunchesProcess(t *testing.T) {
 	logLines := strings.Split(logContent, "\n")
 	if !strings.HasPrefix(logLines[0], "Running ") ||
 		!strings.Contains(logLines[0], filepath.Join(install, "bin", "rticollectorservicelite")) ||
-		!strings.Contains(logLines[0], "-cfgFile "+filepath.Join(tmpDir, ".connext", "gateway", "collector", "coll1.xml")) ||
-		!strings.Contains(logLines[0], "-cfgName coll1") ||
-		!strings.Contains(logLines[0], "-locationTag coll1") ||
+		!strings.Contains(logLines[0], "-cfgFile "+filepath.Join(tmpDir, ".connext", "gateway", "collector", "edge-collector.xml")) ||
+		!strings.Contains(logLines[0], "-cfgName edge_collector ") ||
+		!strings.Contains(logLines[0], "-locationTag edge-collector") ||
 		!strings.Contains(logLines[0], "-logEvent ENTITY_DISCOVERY") {
 		t.Fatalf("unexpected first collector log line: %q", logLines[0])
 	}
