@@ -56,6 +56,45 @@ func seedSharedBuild(t *testing.T, home, version, sha, metadata string) string {
 	return dir
 }
 
+func TestLaunchRejectsRuntimeReleasedAfterSetup(t *testing.T) {
+	home := t.TempDir()
+	oldHome, oldPlatform := internalconnext.UserHomeDir, internalconnext.Platform
+	internalconnext.UserHomeDir = func() (string, error) { return home, nil }
+	internalconnext.Platform = func() (string, string) { return "linux", "amd64" }
+	t.Cleanup(func() {
+		internalconnext.UserHomeDir, internalconnext.Platform = oldHome, oldPlatform
+	})
+
+	// First-run setup saves the selection before launch acquires the use lock.
+	dir := seedSharedBuild(t, home, "7.7.0.2", testLinux7702SHA, `{"schemaVersion":1,"state":"ready","sha256":"`+testLinux7702SHA+`","consumers":["rticloud","connext-studio"]}`)
+	values := map[string]any{"runtime": map[string]any{"connext_home": dir}}
+	options := internalconnext.DiscoveryOptions{ExecutableName: "rtiddsspy", MinVersion: "7.7.0.1"}
+	if err := internalconnext.UninstallSharedRuntime("7.7.0.2", &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := internalconnext.ValidateInstall(dir, options); err != nil {
+		t.Fatalf("the other owner should have kept the runtime usable: %v", err)
+	}
+
+	_, lock, err := resolveAndLockRuntimeConnext(values, false, false, nil, options)
+	if lock != nil {
+		_ = lock.Release()
+		t.Fatal("launch acquired a runtime that rticloud no longer owns")
+	}
+	if err == nil || !strings.Contains(err.Error(), "changed during startup") {
+		t.Fatalf("expected a retryable startup error, got %v", err)
+	}
+	exclusive, err := internalconnext.TryAcquireRuntimeUseExclusive()
+	if err != nil {
+		t.Fatalf("failed launch leaked the use lock: %v", err)
+	}
+	defer exclusive.Release()
+	status, err := internalconnext.InspectSharedRuntime(options.MinVersion)
+	if err != nil || status.Selected == nil || status.SelectedOwned {
+		t.Fatalf("launch should leave the other owner's runtime alone: %+v, %v", status, err)
+	}
+}
+
 func TestUpdateCheckReportsRuntimeStatusOnDevBuildAndRemoteFailure(t *testing.T) {
 	home := t.TempDir()
 	oldHome, oldPlatform, oldMin := internalconnext.UserHomeDir, internalconnext.Platform, runtimeCheckMinVersion

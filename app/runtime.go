@@ -643,7 +643,7 @@ func resolveAndLockRuntimeConnext(values map[string]any, existingConfig, skipPre
 	if err != nil {
 		return internalconnext.Install{}, nil, err
 	}
-	if _, err := internalconnext.ValidateInstall(connext.Path, options); err != nil {
+	if err := internalconnext.ValidateRuntimeForLaunch(connext, options); err != nil {
 		_ = useLock.Release()
 		return internalconnext.Install{}, nil, err
 	}

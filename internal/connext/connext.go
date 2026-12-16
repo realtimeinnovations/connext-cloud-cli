@@ -150,6 +150,33 @@ func ValidateInstall(path string, options DiscoveryOptions) (Install, error) {
 	return Install{Path: resolved, Version: version}, nil
 }
 
+// ValidateRuntimeForLaunch rechecks the selection under the shared runtime-use
+// lock. An uninstall after discovery can release our ownership while another
+// consumer keeps the executables in place. Never reclaim ownership here.
+func ValidateRuntimeForLaunch(install Install, options DiscoveryOptions) error {
+	shared, err := pathWithinSharedStore(install.Path)
+	if err != nil {
+		return err
+	}
+	if shared {
+		root, err := managedRoot()
+		if err != nil {
+			return err
+		}
+		goos, arch := Platform()
+		artifact, err := trustedArtifactForVersion(goos, arch, install.Version)
+		if err != nil {
+			return err
+		}
+		candidate := inspectSharedCandidate(root, artifact)
+		if candidate.State != CandidateReady || !candidate.OwnedByCLI || !sameInstallationPath(install.Path, candidate.Paths.Directory) {
+			return common.UserError{Message: "The Connext runtime changed during startup. Run the command again."}
+		}
+	}
+	_, err = ValidateInstall(install.Path, options)
+	return err
+}
+
 // DiscoverInstall uses the shared Connext runtime unless the user confirms an external NDDSHOME.
 func DiscoverInstall(env map[string]string, options DiscoveryOptions) (Install, error) {
 	options = normalizeOptions(options)
