@@ -27,6 +27,7 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/auth"
 	"github.com/realtimeinnovations/connext-cloud-cli/config"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext/connexttest"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 )
 
@@ -47,13 +48,10 @@ func writeFile(t *testing.T, path, body string) {
 }
 func fixture(t *testing.T) (Options, string, connext.Install) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "LocalAppData"))
-	oldHome, oldPlatform, oldPaths := connext.UserHomeDir, connext.Platform, rtipaths.UserHomeDir
-	connext.UserHomeDir = func() (string, error) { return home, nil }
-	connext.Platform = func() (string, string) { return "linux", "amd64" }
+	home := connexttest.Home(t)
+	oldPaths := rtipaths.UserHomeDir
 	rtipaths.UserHomeDir = connext.UserHomeDir
-	t.Cleanup(func() { connext.UserHomeDir, connext.Platform, rtipaths.UserHomeDir = oldHome, oldPlatform, oldPaths })
+	t.Cleanup(func() { rtipaths.UserHomeDir = oldPaths })
 	t.Setenv("NDDSHOME", "")
 	t.Setenv("RTI_LICENSE_FILE", "")
 	t.Setenv("PATH", "")
@@ -64,15 +62,7 @@ func fixture(t *testing.T) (Options, string, connext.Install) {
 	manager.Env = func(string) string { return "" }
 	manager.OpenBrowser = func(string) error { t.Fatal("browser opened"); return nil }
 	writeFile(t, manager.TokenPath, `{"access_token":"SECRET_SAVED","expires_at":"2026-10-04T20:00:00Z"}`)
-	path, err := connext.ManagedInstallationPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(filepath.Dir(path), connext.InstallationOwnershipFile), `{"schemaVersion":1,"state":"ready","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`)
-	writeFile(t, filepath.Join(path, "rti_versions.xml"), `<rti><host><base_version>7.7.0.2</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
-	for _, tool := range []string{"rtiroutingservice", "rticollectorservicelite", "rtiddsspy"} {
-		writeFile(t, connext.Executable(path, tool), "launcher")
-	}
+	path := connexttest.Seed(t, "7.7.0.2", "rticloud")
 	license := "FEATURE RTIPRO RTI 4. 12-oct-2026 0 SIGN=SECRET_LICENSE\nFEATURE RTISECURITY RTI 5. 12-oct-2026 0 SIGN=SECRET_LICENSE\nFEATURE RTIRWT RTI 6. 12-oct-2026 0 SIGN=SECRET_LICENSE"
 	writeFile(t, filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat"), license)
 	writeFile(t, filepath.Join(path, "rti_license.dat"), license)
@@ -362,9 +352,18 @@ func TestMissingAndIncompleteInstallation(t *testing.T) {
 	for _, marker := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "incomplete"}[marker], func(t *testing.T) {
 			o, _, install := fixture(t)
-			os.RemoveAll(filepath.Dir(install.Path))
 			if marker {
-				writeFile(t, filepath.Join(filepath.Dir(install.Path), connext.InstallationOwnershipFile), `{"schemaVersion":1,"state":"installing","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`)
+				path := filepath.Join(filepath.Dir(install.Path), connext.InstallationOwnershipFile)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(install.Path); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, path, strings.Replace(string(data), `"ready"`, `"installing"`, 1))
+			} else if err := os.RemoveAll(filepath.Dir(install.Path)); err != nil {
+				t.Fatal(err)
 			}
 			r := Run(context.Background(), o)
 			want := CheckWarn

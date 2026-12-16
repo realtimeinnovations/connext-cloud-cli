@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -692,6 +693,10 @@ echo "ERROR NDDS_Transport_UDP_assertUnisocket:FAILED TO CREATE | default unicas
 }
 
 func TestRunRoutingServiceInterruptRendersStoppedScreen(t *testing.T) {
+	if os.Getenv("RTICLOUD_ROUTING_INTERRUPT_WORKER") == "1" {
+		time.Sleep(time.Second)
+		return
+	}
 	tmpDir := t.TempDir()
 	routingDir := filepath.Join(tmpDir, ".connext", "gateway", "routing")
 	if err := os.MkdirAll(routingDir, 0o755); err != nil {
@@ -705,8 +710,17 @@ func TestRunRoutingServiceInterruptRendersStoppedScreen(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	scriptPath := filepath.Join(binDir, "rtiroutingservice")
-	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\ntrap 'exit 0' INT TERM\nprintf 'ready\\n'\nwhile true; do sleep 1; done\n"), 0o755); err != nil {
+	script := "#!/bin/sh\ntrap 'exit 0' INT TERM\nprintf 'ready\\n'\nwhile true; do sleep 1; done\n"
+	if runtime.GOOS == "windows" {
+		// Keep cmd.exe alive long enough to deliver the injected interrupt.
+		t.Setenv("RTICLOUD_ROUTING_INTERRUPT_WORKER", "1")
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		script = "@echo ready\r\n@\"" + exe + "\" -test.run=\"^" + t.Name() + "$\"\r\n"
+	}
+	if err := os.WriteFile(connext.Executable(install, "rtiroutingservice"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	interrupts := make(chan os.Signal, 1)

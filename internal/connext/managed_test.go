@@ -29,7 +29,13 @@ func managedTestEnvironment(t *testing.T) string {
 	home := t.TempDir()
 	oldHome, oldPlatform := UserHomeDir, Platform
 	UserHomeDir = func() (string, error) { return home, nil }
-	Platform = func() (string, string) { return "linux", "amd64" }
+	t.Setenv("LOCALAPPDATA", home)
+	Platform = func() (string, string) {
+		if runtime.GOOS == "windows" {
+			return "windows", "amd64"
+		}
+		return "linux", "amd64"
+	}
 	t.Cleanup(func() { UserHomeDir, Platform = oldHome, oldPlatform })
 	root, err := managedRoot()
 	if err != nil {
@@ -150,7 +156,7 @@ func TestManagedReusesValidInstallWithoutNetwork(t *testing.T) {
 			previous := writeSharedFixture(t, root, previousVersion)
 			var current string
 			if test.currentVersion != "" {
-				artifact, _ := bundledInstaller("linux", "amd64")
+				artifact, _ := bundledInstaller(Platform())
 				current = writeSharedArtifactFixture(t, root, artifact, test.currentVersion, []string{CLIConsumerID}, nil)
 			}
 			env := map[string]string{}
@@ -201,7 +207,7 @@ echo installed
 			if scenario == "exit" || scenario == "repair-exit" {
 				script = "#!/bin/sh\nexit 1\n"
 			}
-			artifact, artifactErr := bundledInstaller("linux", "amd64")
+			artifact, artifactErr := bundledInstaller(Platform())
 			if artifactErr != nil {
 				t.Fatal(artifactErr)
 			}
@@ -339,7 +345,7 @@ func TestPlatformInstallerCommands(t *testing.T) {
 
 func TestMissingMetadataInstallationIsRejectedWithoutConfirmation(t *testing.T) {
 	root := managedTestEnvironment(t)
-	artifact, err := bundledInstaller("linux", "amd64")
+	artifact, err := bundledInstaller(Platform())
 	if err != nil {
 		t.Fatal(err)
 	}

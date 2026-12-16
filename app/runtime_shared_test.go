@@ -18,12 +18,8 @@ import (
 
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/clierror"
 	internalconnext "github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext/connexttest"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/update"
-)
-
-const (
-	testLinux7701SHA = "21e29502a38c3d575a9d2f89cb1e5f7d3f6242fb26770fda7b70bbb1476031bc"
-	testLinux7702SHA = "a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e"
 )
 
 func newTestUpdater(version string) *update.Manager {
@@ -33,40 +29,11 @@ func newTestUpdater(version string) *update.Manager {
 	return mgr
 }
 
-func seedSharedBuild(t *testing.T, home, version, sha, metadata string) string {
-	t.Helper()
-	prefix := filepath.Join(home, ".rti", "installations", version, sha[:12], "linux_x64")
-	dir := filepath.Join(prefix, "rti_connext_dds-7.7.0")
-	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range []string{"rtiroutingservice", "rticollectorservicelite", "rtiddsspy"} {
-		if err := os.WriteFile(internalconnext.Executable(dir, tool), []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, "rti_versions.xml"), []byte(`<rti><host><base_version>`+version+`</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if metadata != "" {
-		if err := os.WriteFile(filepath.Join(prefix, internalconnext.InstallationOwnershipFile), []byte(metadata), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return dir
-}
-
 func TestLaunchRejectsRuntimeReleasedAfterSetup(t *testing.T) {
-	home := t.TempDir()
-	oldHome, oldPlatform := internalconnext.UserHomeDir, internalconnext.Platform
-	internalconnext.UserHomeDir = func() (string, error) { return home, nil }
-	internalconnext.Platform = func() (string, string) { return "linux", "amd64" }
-	t.Cleanup(func() {
-		internalconnext.UserHomeDir, internalconnext.Platform = oldHome, oldPlatform
-	})
+	connexttest.Home(t)
 
 	// First-run setup saves the selection before launch acquires the use lock.
-	dir := seedSharedBuild(t, home, "7.7.0.2", testLinux7702SHA, `{"schemaVersion":1,"state":"ready","sha256":"`+testLinux7702SHA+`","consumers":["rticloud","connext-studio"]}`)
+	dir := connexttest.Seed(t, "7.7.0.2", "rticloud", "connext-studio")
 	values := map[string]any{"runtime": map[string]any{"connext_home": dir}}
 	options := internalconnext.DiscoveryOptions{ExecutableName: "rtiddsspy", MinVersion: "7.7.0.1"}
 	if err := internalconnext.UninstallSharedRuntime("7.7.0.2", &bytes.Buffer{}); err != nil {
@@ -96,16 +63,12 @@ func TestLaunchRejectsRuntimeReleasedAfterSetup(t *testing.T) {
 }
 
 func TestUpdateCheckReportsRuntimeStatusOnDevBuildAndRemoteFailure(t *testing.T) {
-	home := t.TempDir()
-	oldHome, oldPlatform, oldMin := internalconnext.UserHomeDir, internalconnext.Platform, runtimeCheckMinVersion
-	internalconnext.UserHomeDir = func() (string, error) { return home, nil }
-	internalconnext.Platform = func() (string, string) { return "linux", "amd64" }
-	t.Cleanup(func() {
-		internalconnext.UserHomeDir, internalconnext.Platform, runtimeCheckMinVersion = oldHome, oldPlatform, oldMin
-	})
+	home := connexttest.Home(t)
+	oldMin := runtimeCheckMinVersion
+	t.Cleanup(func() { runtimeCheckMinVersion = oldMin })
 
 	t.Run("dev-build-up-to-date", func(t *testing.T) {
-		seedSharedBuild(t, home, "7.7.0.2", testLinux7702SHA, `{"schemaVersion":1,"state":"ready","sha256":"`+testLinux7702SHA+`","consumers":["rticloud"]}`)
+		connexttest.Seed(t, "7.7.0.2", "rticloud")
 		mgr := newTestUpdater("dev")
 		rt := &Runtime{Updater: mgr}
 		var out, errOut bytes.Buffer
@@ -122,7 +85,7 @@ func TestUpdateCheckReportsRuntimeStatusOnDevBuildAndRemoteFailure(t *testing.T)
 		if err := os.RemoveAll(filepath.Join(home, ".rti", "installations")); err != nil {
 			t.Fatal(err)
 		}
-		seedSharedBuild(t, home, "7.7.0.1", testLinux7701SHA, `{"schemaVersion":1,"state":"ready","sha256":"`+testLinux7701SHA+`","consumers":["rticloud"]}`)
+		connexttest.Seed(t, "7.7.0.1", "rticloud")
 		mgr := newTestUpdater("1.0.0")
 		mgr.HTTPClient = &http.Client{Transport: setupTransport(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("network unreachable")
@@ -154,7 +117,8 @@ func TestUpdateCheckReportsRuntimeStatusOnDevBuildAndRemoteFailure(t *testing.T)
 		if err := os.RemoveAll(filepath.Join(home, ".rti", "installations")); err != nil {
 			t.Fatal(err)
 		}
-		seedSharedBuild(t, home, "7.7.0.1", testLinux7701SHA, `{bad json`)
+		dir := connexttest.Seed(t, "7.7.0.1", "rticloud")
+		setupWrite(t, filepath.Join(filepath.Dir(dir), internalconnext.InstallationOwnershipFile), `{bad json`)
 		mgr := newTestUpdater("dev")
 		rt := &Runtime{Updater: mgr}
 		var out, errOut bytes.Buffer
@@ -166,24 +130,22 @@ func TestUpdateCheckReportsRuntimeStatusOnDevBuildAndRemoteFailure(t *testing.T)
 }
 
 func TestNonInteractiveRequiredUpdateBlockedEvenWithSkipPreflight(t *testing.T) {
-	home := t.TempDir()
+	home := connexttest.Home(t)
 	workDir := t.TempDir()
-	for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA"} {
+	for _, key := range []string{"HOME", "USERPROFILE"} {
 		t.Setenv(key, home)
 	}
 	for _, key := range []string{"NDDSHOME", "CONNEXTDDS_DIR", "RTI_LICENSE_FILE"} {
 		t.Setenv(key, "")
 	}
-	oldHome, oldPlatform, oldGWMin, oldSpyMin := internalconnext.UserHomeDir, internalconnext.Platform, gatewayLaunchMinVersion, spyLaunchMinVersion
-	internalconnext.UserHomeDir = func() (string, error) { return home, nil }
-	internalconnext.Platform = func() (string, string) { return "linux", "amd64" }
+	oldGWMin, oldSpyMin := gatewayLaunchMinVersion, spyLaunchMinVersion
 	gatewayLaunchMinVersion = func() string { return "8.1" }
 	spyLaunchMinVersion = func() string { return "8.1" }
 	t.Cleanup(func() {
-		internalconnext.UserHomeDir, internalconnext.Platform, gatewayLaunchMinVersion, spyLaunchMinVersion = oldHome, oldPlatform, oldGWMin, oldSpyMin
+		gatewayLaunchMinVersion, spyLaunchMinVersion = oldGWMin, oldSpyMin
 	})
 
-	seedSharedBuild(t, home, "7.7.0.2", testLinux7702SHA, `{"schemaVersion":1,"state":"ready","sha256":"`+testLinux7702SHA+`","consumers":["rticloud"]}`)
+	connexttest.Seed(t, "7.7.0.2", "rticloud")
 
 	// Seed minimal local gateway & spy configs + artifacts so --skip-preflight reaches runtime resolution.
 	setupWrite(t, filepath.Join(workDir, ".connext", "gateway.yaml"), "databus: db\ntemplates:\n  gateway: gw\n")
@@ -210,22 +172,16 @@ func TestNonInteractiveRequiredUpdateBlockedEvenWithSkipPreflight(t *testing.T) 
 }
 
 func TestIdleGatewayAndSpyReachRepairPromptWhileDamaged(t *testing.T) {
-	home := t.TempDir()
+	home := connexttest.Home(t)
 	workDir := t.TempDir()
-	for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA"} {
+	for _, key := range []string{"HOME", "USERPROFILE"} {
 		t.Setenv(key, home)
 	}
 	for _, key := range []string{"NDDSHOME", "CONNEXTDDS_DIR", "RTI_LICENSE_FILE"} {
 		t.Setenv(key, "")
 	}
-	oldHome, oldPlatform := internalconnext.UserHomeDir, internalconnext.Platform
-	internalconnext.UserHomeDir = func() (string, error) { return home, nil }
-	internalconnext.Platform = func() (string, string) { return "linux", "amd64" }
-	t.Cleanup(func() {
-		internalconnext.UserHomeDir, internalconnext.Platform = oldHome, oldPlatform
-	})
 
-	dir := seedSharedBuild(t, home, "7.7.0.2", testLinux7702SHA, `{"schemaVersion":1,"state":"ready","sha256":"`+testLinux7702SHA+`","consumers":["rticloud"]}`)
+	dir := connexttest.Seed(t, "7.7.0.2", "rticloud")
 	// Damage the only runtime so launch must enter the repair path.
 	if err := os.Remove(internalconnext.Executable(dir, "rtiroutingservice")); err != nil {
 		t.Fatal(err)

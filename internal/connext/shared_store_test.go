@@ -104,7 +104,7 @@ func TestOwnershipMetadataValidationRejectsMalformedRecords(t *testing.T) {
 
 func TestStudioBidirectionalReuseAndAdoptionClearsPendingRemoval(t *testing.T) {
 	root := managedTestEnvironment(t)
-	artifact, err := bundledInstaller("linux", "amd64")
+	artifact, err := bundledInstaller(Platform())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestWindowsProcessProbeBranches(t *testing.T) {
 
 func TestLiveAndUncertainStudioSessionsDeferRemovalUntilCleared(t *testing.T) {
 	root := managedTestEnvironment(t)
-	artifact, err := trustedArtifactForVersion("linux", "amd64", "7.7.0.1")
+	artifact, err := previousManagedArtifact(Platform())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,19 +292,16 @@ func TestLiveAndUncertainStudioSessionsDeferRemovalUntilCleared(t *testing.T) {
 }
 
 func TestConcurrentRuntimeUseLockDefersUpdateCleanupAndBlocksUninstall(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses POSIX test installer")
-	}
 	root := managedTestEnvironment(t)
 	home, _ := UserHomeDir()
 
 	// Seed a healthy shared 7.7.0.1, an unrelated private install, and an unknown shared dir.
 	prevDir := writeSharedFixture(t, root, "7.7.0.1")
-	privateDir := filepath.Join(home, ".rti", "rticloud", "installations", "7.7.0.1", "linux_x64", "rti_connext_dds-7.7.0")
+	privateDir := filepath.Join(home, ".rti", "rticloud", "installations", "7.7.0.1", platformDirectory(), "rti_connext_dds-7.7.0")
 	if err := os.MkdirAll(privateDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	unknownDir := filepath.Join(root, "8.0.0.0", "111111111111", "linux_x64")
+	unknownDir := filepath.Join(root, "8.0.0.0", "111111111111", platformDirectory())
 	if err := os.MkdirAll(unknownDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -341,13 +338,13 @@ func TestConcurrentRuntimeUseLockDefersUpdateCleanupAndBlocksUninstall(t *testin
 		t.Fatalf("expected deferred previous-runtime hint, got %q", out.String())
 	}
 	// 7.7.0.1 must still exist and still be owned by CLI.
-	prevArtifact, _ := trustedArtifactForVersion("linux", "amd64", "7.7.0.1")
+	prevArtifact, _ := previousManagedArtifact(Platform())
 	prevMeta, err := readInstallationOwnership(prevArtifact.sharedPaths(root).Prefix)
 	if err != nil || prevMeta == nil || !prevMeta.HasConsumer(CLIConsumerID) {
 		t.Fatalf("7.7.0.1 should remain CLI-owned while in use: %+v %v", prevMeta, err)
 	}
 	// 7.7.0.2 must now be owned by both Studio and CLI.
-	pinned, err := bundledInstaller("linux", "amd64")
+	pinned, err := bundledInstaller(Platform())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,8 +385,11 @@ func TestUpdatePromptShowsExactPinnedDownloadSize(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected cancellation")
 	}
-	// linux/amd64 ER 797 is 935,641,165 bytes => 892 MiB.
-	if !strings.Contains(prompted, "892 MiB") || !strings.Contains(prompted, "7.7.0.2") {
+	wantSize := "892 MiB"
+	if runtime.GOOS == "windows" {
+		wantSize = "763 MiB"
+	}
+	if !strings.Contains(prompted, wantSize) || !strings.Contains(prompted, "7.7.0.2") {
 		t.Fatalf("prompt missing pinned version or size: %q", prompted)
 	}
 }

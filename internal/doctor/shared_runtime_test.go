@@ -17,26 +17,8 @@ import (
 	"testing"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext/connexttest"
 )
-
-const (
-	linux7701SHA = "21e29502a38c3d575a9d2f89cb1e5f7d3f6242fb26770fda7b70bbb1476031bc"
-	linux7702SHA = "a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e"
-)
-
-func writeSharedBuild(t *testing.T, home, version, digest string, tools []string, metadataJSON string) string {
-	t.Helper()
-	prefix := filepath.Join(home, ".rti", "installations", version, digest[:12], "linux_x64")
-	install := filepath.Join(prefix, "rti_connext_dds-7.7.0")
-	writeFile(t, filepath.Join(install, "rti_versions.xml"), `<rti><host><base_version>`+version+`</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
-	for _, tool := range tools {
-		writeFile(t, connext.Executable(install, tool), "launcher")
-	}
-	if metadataJSON != "" {
-		writeFile(t, filepath.Join(prefix, connext.InstallationOwnershipFile), metadataJSON)
-	}
-	return install
-}
 
 func TestDoctorBeforeAfterHealthy7701WithBroken7702(t *testing.T) {
 	o, home, install7702 := fixture(t)
@@ -44,14 +26,7 @@ func TestDoctorBeforeAfterHealthy7701WithBroken7702(t *testing.T) {
 	if err := os.Remove(connext.Executable(install7702.Path, "rtiddsspy")); err != nil {
 		t.Fatal(err)
 	}
-	install7701 := writeSharedBuild(
-		t,
-		home,
-		"7.7.0.1",
-		linux7701SHA,
-		[]string{"rtiroutingservice", "rticollectorservicelite", "rtiddsspy"},
-		`{"schemaVersion":1,"state":"ready","sha256":"`+linux7701SHA+`","consumers":["rticloud"]}`,
-	)
+	install7701 := connexttest.Seed(t, "7.7.0.1", "rticloud")
 	before := snapshot(t, home)
 
 	// Doctor and DiscoverInstall must agree on 7.7.0.1.
@@ -109,18 +84,12 @@ func TestDoctorBeforeAfterHealthy7701WithBroken7702(t *testing.T) {
 }
 
 func TestDoctorBeforeAfterDamaged7701ReportsDamage(t *testing.T) {
-	o, home, install7702 := fixture(t)
+	o, _, install7702 := fixture(t)
 	if err := os.RemoveAll(filepath.Dir(filepath.Dir(install7702.Path))); err != nil {
 		t.Fatal(err)
 	}
-	writeSharedBuild(
-		t,
-		home,
-		"7.7.0.1",
-		linux7701SHA,
-		[]string{"rtiroutingservice", "rticollectorservicelite", "rtiddsspy"},
-		`{not valid json`,
-	)
+	previous := connexttest.Seed(t, "7.7.0.1", "rticloud")
+	writeFile(t, filepath.Join(filepath.Dir(previous), connext.InstallationOwnershipFile), `{not valid json`)
 	r := Run(context.Background(), o)
 	if r.Healthy || r.ExitCode != 1 {
 		t.Fatalf("expected failing report for damaged 7.7.0.1: %+v", r)
