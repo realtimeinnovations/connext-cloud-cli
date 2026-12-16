@@ -150,7 +150,13 @@ func ClearCredentials(target string) error {
 	} else if err := fileoutput.WriteFile(marker, []byte("Legacy credential migration disabled by logout.\n"), 0o600); err != nil {
 		errs = append(errs, err)
 	}
-	paths := []string{target, filepath.Join(home, ".rticloud", name)}
+	// Only the home directory may be relocated. Keep .rticloud and its files strict.
+	paths := []string{target}
+	if resolved, err := fileoutput.ResolveDirectory(home); err != nil {
+		errs = append(errs, err)
+	} else {
+		paths = append(paths, filepath.Join(resolved, ".rticloud", name))
+	}
 	for _, path := range paths {
 		if err := fileoutput.RemoveFile(path); err != nil {
 			errs = append(errs, err)
