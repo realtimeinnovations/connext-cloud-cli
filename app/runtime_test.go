@@ -642,6 +642,84 @@ func TestRuntimeNDDSHOMEConfirmationAndSkipPreflight(t *testing.T) {
 	}
 }
 
+func TestInvalidExplicitPathDoesNotOverwriteCleanedDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix resolves directory components before ..")
+	}
+	for _, kind := range []string{"config", "cloud", "workspaces"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			existing := filepath.Join(root, "existing.json")
+			setupWrite(t, existing, "keep")
+			path := root + "/missing/../existing.json"
+			var err error
+			switch kind {
+			case "config":
+				err = config.New(path).WriteConfig(map[string]string{"region": "test"})
+			case "cloud":
+				err = auth.New(nil, path).SaveAccessToken("fixture", 3600)
+			case "workspaces":
+				err = auth.NewEvaluationManager(path).SaveAccessToken("fixture", 3600)
+			}
+			if err == nil || setupRead(t, existing) != "keep" {
+				t.Fatalf("invalid path must fail without overwriting the existing file, error=%v", err)
+			}
+		})
+	}
+}
+
+func TestCleanupRejectsLinkedDirectories(t *testing.T) {
+	for _, kind := range []string{"gateway", "collector", "agent", "logout", "legacy logout"} {
+		t.Run(kind, func(t *testing.T) {
+			home, outside := t.TempDir(), t.TempDir()
+			for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA"} {
+				t.Setenv(key, home)
+			}
+			rt := NewRuntime(t.TempDir(), io.Discard)
+			var link, name string
+			var cleanup func() error
+			switch kind {
+			case "gateway", "collector":
+				setupWrite(t, rt.Gateway.ConfigPath(), "keep")
+				link, name, cleanup = rt.Gateway.RoutingDir(), "client.key", rt.Gateway.Reset
+				if kind == "collector" {
+					setupWrite(t, filepath.Join(link, name), "keep")
+					link = filepath.Join(rt.Gateway.CollectorDir(), "secure")
+				}
+			case "agent":
+				link, name, cleanup = rt.EdgeStore.AgentDir(), "state.json", rt.EdgeSyncAgent.Reset
+			case "logout", "legacy logout":
+				link, name, cleanup = filepath.Dir(rt.Auth.TokenPath), "credentials.json", rt.Logout
+				if kind == "legacy logout" {
+					link = filepath.Join(home, ".rticloud")
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			sentinel := filepath.Join(outside, name)
+			setupWrite(t, sentinel, "keep")
+			if err := cleanup(); !errors.Is(err, os.ErrInvalid) {
+				t.Errorf("expected path rejection, got %v", err)
+			}
+			if setupRead(t, sentinel) != "keep" {
+				t.Fatal("external file changed")
+			}
+			if kind == "gateway" || kind == "collector" {
+				if setupRead(t, rt.Gateway.ConfigPath()) != "keep" {
+					t.Fatal("reset changed config before checking credentials")
+				}
+			}
+			if kind == "collector" && setupRead(t, filepath.Join(rt.Gateway.RoutingDir(), name)) != "keep" {
+				t.Fatal("reset changed routing credentials before checking Collector")
+			}
+		})
+	}
+}
+
 func TestLogoutAttemptsBothStoresOnFailure(t *testing.T) {
 	invalid := filepath.Join(t.TempDir(), "not-a-token")
 	if err := os.MkdirAll(invalid, 0o700); err != nil {

@@ -103,6 +103,9 @@ func TestRejectedDestinationsLeaveFilesystemUnchanged(t *testing.T) {
 			if err := Validate(target, File); err == nil {
 				t.Error("preflight accepted invalid output")
 			}
+			if err := RemoveFile(target); err == nil {
+				t.Error("removal accepted invalid output")
+			}
 			if err := WriteFile(target, []byte("must not escape"), 0600); err == nil {
 				t.Error("write accepted invalid output")
 			}

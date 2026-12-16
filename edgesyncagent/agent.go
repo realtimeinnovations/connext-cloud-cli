@@ -1339,6 +1339,9 @@ func (a *Agent) removeInboxFile(path string) {
 // are left in place.
 func (a *Agent) Reset() error {
 	agentDir := a.Store.AgentDir()
+	if err := fileoutput.Validate(agentDir, fileoutput.Directory); err != nil {
+		return fmt.Errorf("reset failed: %w", err)
+	}
 	entries, err := os.ReadDir(agentDir)
 	if err != nil {
 		if os.IsNotExist(err) {

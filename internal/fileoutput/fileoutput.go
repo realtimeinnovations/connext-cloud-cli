@@ -227,6 +227,18 @@ func WriteFile(path string, data []byte, mode os.FileMode) error {
 	return os.WriteFile(path, data, mode)
 }
 
+// RemoveFile removes a regular file if present, rejecting symlinks in its path.
+func RemoveFile(path string) error {
+	path, err := validatedFile(path)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // Copy validates before opening a stream with ordinary truncate/write semantics.
 // As with an ordinary write, a copy failure can leave partial output.
 func Copy(path string, source io.Reader, mode os.FileMode) error {

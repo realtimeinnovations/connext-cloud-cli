@@ -10,7 +10,13 @@ Resolve a user-selected directory with `ResolveDirectory` **before** joining
 managed paths. This accepts symlinks at or above the chosen base, including
 relocated project/output directories and the shared `.rti` directory. Missing
 trailing directories are allowed; dangling links and non-directory bases fail.
-For an explicit output file, `ResolveFile` resolves only its parent.
+For an explicit output file, `ResolveFile` resolves only its parent. Propagate
+resolution errors before using the path. Cleaning a rejected path can select
+a different file.
+
+Use `RemoveFile` to delete a regular file if present. It applies the same path
+checks as writing. For a reset, validate all known targets before deleting the
+first file, or validate the state directory before enumerating its contents.
 
 ```text
 exports -> /mnt/work/exports     allowed: user-selected base

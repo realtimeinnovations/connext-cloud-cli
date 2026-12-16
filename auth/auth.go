@@ -124,8 +124,8 @@ func New(configProvider ConfigProvider, tokenPath string) *Manager {
 	var pathErr error
 	if tokenPath == "" {
 		tokenPath, pathErr = config.DefaultCredentialsPath()
-	} else if resolved, err := fileoutput.ResolveFile(tokenPath); err == nil {
-		tokenPath = resolved
+	} else {
+		tokenPath, pathErr = fileoutput.ResolveFile(tokenPath)
 	}
 	return newManager(configProvider, tokenPath, defaultPath, pathErr)
 }
@@ -154,8 +154,8 @@ func NewEvaluationManagerWithEnv(tokenPath string, env func(string) string) *Man
 	var pathErr error
 	if tokenPath == "" {
 		tokenPath, pathErr = DefaultWorkspacesCredentialsPath()
-	} else if resolved, err := fileoutput.ResolveFile(tokenPath); err == nil {
-		tokenPath = resolved
+	} else {
+		tokenPath, pathErr = fileoutput.ResolveFile(tokenPath)
 	}
 	manager := newManager(fixedConfigProvider{
 		clientID: config.GetWorkspacesClientID(env),
@@ -220,7 +220,7 @@ func (manager *Manager) GetAccessTokenFromHomeFile() (string, error) {
 		return inspection.AccessToken, nil
 	}
 	if inspection.State != CredentialMissing {
-		_ = os.Remove(manager.TokenPath)
+		_ = fileoutput.RemoveFile(manager.TokenPath)
 	}
 	return "", nil
 }
@@ -296,10 +296,7 @@ func (manager *Manager) Logout() error {
 	if manager.usesDefaultPath() {
 		return rtipaths.ClearCredentials(manager.TokenPath)
 	}
-	if err := os.Remove(manager.TokenPath); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	return fileoutput.RemoveFile(manager.TokenPath)
 }
 
 func (manager *Manager) usesDefaultPath() bool {

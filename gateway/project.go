@@ -1073,19 +1073,29 @@ func (app *GatewayApp) PrintConfigSummary(config map[string]any) {
 }
 
 func (app *GatewayApp) Reset() error {
-	if !common.FileExists(app.ConfigPath()) {
+	if _, err := fileoutput.StatFile(app.ConfigPath()); os.IsNotExist(err) {
 		_, _ = fmt.Fprintln(app.Out, "No gateway configuration found.")
 		return nil
+	} else if err != nil {
+		return err
+	}
+	// Check both credential sets before removing the configuration or any keys.
+	dirs := []string{app.RoutingDir(), filepath.Join(app.CollectorDir(), "secure")}
+	for _, dir := range dirs {
+		for _, name := range common.SecureFiles {
+			if err := fileoutput.ValidateWithin(dir, filepath.Join(dir, name), fileoutput.File); err != nil {
+				return err
+			}
+		}
 	}
 	if err := os.Remove(app.ConfigPath()); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(app.Out, "Removed %s\n", app.ConfigPath())
-	if err := common.RemoveSecureFiles(app.RoutingDir()); err != nil {
-		return err
-	}
-	if err := common.RemoveSecureFiles(filepath.Join(app.CollectorDir(), "secure")); err != nil {
-		return err
+	for _, dir := range dirs {
+		if err := common.RemoveSecureFiles(dir); err != nil {
+			return err
+		}
 	}
 	_, _ = fmt.Fprintf(app.Out, "Removed gateway credentials from %s\n", app.RoutingDir())
 	_, _ = fmt.Fprintf(app.Out, "Removed collector credentials from %s\n", filepath.Join(app.CollectorDir(), "secure"))

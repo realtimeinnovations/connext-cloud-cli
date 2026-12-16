@@ -152,7 +152,7 @@ func ClearCredentials(target string) error {
 	}
 	paths := []string{target, filepath.Join(home, ".rticloud", name)}
 	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		if err := fileoutput.RemoveFile(path); err != nil {
 			errs = append(errs, err)
 		}
 	}
