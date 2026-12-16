@@ -558,37 +558,34 @@ func UpdateSharedRuntime(options UpdateRuntimeOptions) error {
 	}
 
 	targetCandidate := inspectSharedCandidate(root, pinned)
-	olderCleanup := findCleanupTargets(root, artifacts[1:])
-
-	if targetCandidate.State == CandidateReady && targetCandidate.OwnedByCLI {
-		if len(olderCleanup) == 0 {
-			fmt.Fprintf(out, "Connext runtime %s is up to date.\n", pinned.version)
-			return nil
+	alreadyCurrent := targetCandidate.State == CandidateReady && targetCandidate.OwnedByCLI
+	if !alreadyCurrent {
+		installed, reused, err := installSharedArtifact(DiscoveryOptions{
+			Context:       options.Context,
+			Output:        out,
+			HTTPClient:    options.HTTPClient,
+			MinVersion:    MinManagedConnextVersion,
+			Confirmations: options.Confirmations,
+		}, pinned, installFlowUpdate, priorVersion)
+		if err != nil {
+			return err
 		}
-		releasePreviousRuntimes(root, olderCleanup, out, false)
-		fmt.Fprintf(out, "Connext runtime %s is up to date.\n", pinned.version)
-		return nil
+		if reused {
+			fmt.Fprintf(out, "Reusing Connext runtime %s at %s.\n", installed.Version, installed.Path)
+		}
 	}
 
-	installed, reused, err := installSharedArtifact(DiscoveryOptions{
-		Context:       options.Context,
-		Output:        out,
-		HTTPClient:    options.HTTPClient,
-		MinVersion:    MinManagedConnextVersion,
-		Confirmations: options.Confirmations,
-	}, pinned, installFlowUpdate, priorVersion)
-	if err != nil {
-		return err
+	// Preserve message order without announcing success before the locked recheck.
+	var cleanup strings.Builder
+	if targets := findCleanupTargets(root, artifacts[1:]); len(targets) > 0 {
+		if err := releasePreviousRuntimes(root, pinned, targets, &cleanup, !alreadyCurrent); err != nil {
+			return err
+		}
 	}
-
-	if reused {
-		fmt.Fprintf(out, "Reusing Connext runtime %s at %s.\n", installed.Version, installed.Path)
-	}
-	fmt.Fprintf(out, "Connext runtime %s selected for the next launch.\n", installed.Version)
-
-	olderCleanup = findCleanupTargets(root, artifacts[1:])
-	if len(olderCleanup) > 0 {
-		releasePreviousRuntimes(root, olderCleanup, out, true)
+	if alreadyCurrent {
+		fmt.Fprintf(out, "%sConnext runtime %s is up to date.\n", cleanup.String(), pinned.version)
+	} else {
+		fmt.Fprintf(out, "Connext runtime %s selected for the next launch.\n%s", pinned.version, cleanup.String())
 	}
 	return nil
 }
@@ -627,23 +624,32 @@ func prefixNeedsExclusiveUseLock(paths sharedInstallationPaths) (bool, error) {
 	return false, nil
 }
 
-func releasePreviousRuntimes(root string, targets []sharedInstallationPaths, out io.Writer, duringSelection bool) {
+func releasePreviousRuntimes(root string, pinned installerArtifact, targets []sharedInstallationPaths, out io.Writer, duringSelection bool) error {
 	useLock, err := TryAcquireRuntimeUseExclusive()
 	if errors.Is(err, ErrRuntimeInUse) {
 		fmt.Fprintln(out, err)
 		for _, target := range targets {
 			fmt.Fprintf(out, "Kept Connext runtime %s. To remove it, run rticloud runtime uninstall %s.\n", target.Version, target.Version)
 		}
-		return
+		return nil
 	}
 	if err != nil {
 		fmt.Fprintln(out, "Could not release the previous runtime. Run rticloud runtime update again to retry cleanup.")
-		return
+		return nil
 	}
 	defer useLock.Release()
 
 	var releaseFailed bool
 	lockErr := withInstallationLock(root, func() error {
+		// Uninstall may have released the replacement since selection.
+		replacement := inspectSharedCandidate(root, pinned)
+		if replacement.State != CandidateReady || !replacement.OwnedByCLI {
+			message := fmt.Sprintf("Connext runtime %s is no longer available.", pinned.version)
+			for _, target := range targets {
+				message += fmt.Sprintf("\nKept Connext runtime %s.", target.Version)
+			}
+			return common.UserError{Message: message}
+		}
 		for _, target := range targets {
 			res, relErr := releaseSharedInstallation(target, CLIConsumerID)
 			if relErr != nil || res.Status == ReleaseRemovalFailed {
@@ -664,17 +670,22 @@ func releasePreviousRuntimes(root string, targets []sharedInstallationPaths, out
 		return nil
 	})
 	if lockErr != nil {
+		var updateErr common.UserError
+		if errors.As(lockErr, &updateErr) {
+			return updateErr
+		}
 		var installLockErr *InstallationLockError
 		if errors.As(lockErr, &installLockErr) {
 			fmt.Fprintf(out, "Could not release the previous runtime: %s\n", installLockErr.Error())
 		} else {
 			fmt.Fprintln(out, "Could not release the previous runtime. Run rticloud runtime update again to retry cleanup.")
 		}
-		return
+		return nil
 	}
 	if releaseFailed {
 		fmt.Fprintln(out, "Could not release the previous runtime. Run rticloud runtime update again to retry cleanup.")
 	}
+	return nil
 }
 
 // UninstallSharedRuntime releases the CLI's ownership of a trusted shared

@@ -291,6 +291,51 @@ func TestLiveAndUncertainStudioSessionsDeferRemovalUntilCleared(t *testing.T) {
 	}
 }
 
+type onRuntimeReuse func()
+
+func (f onRuntimeReuse) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("Reusing Connext runtime ")) {
+		f()
+	}
+	return len(p), nil
+}
+
+func TestUpdateKeepsPreviousRuntimeIfReplacementChangesBeforeCleanup(t *testing.T) {
+	for _, scenario := range []string{"removed", "other-owner", "damaged"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := managedTestEnvironment(t)
+			previous := writeSharedFixture(t, root, "7.7.0.1")
+			owners := []string{}
+			if scenario == "other-owner" {
+				owners = append(owners, "connext-studio")
+			}
+			current := writeSharedFixtureWithOwners(t, root, installerVersion, owners)
+			// Interleave a second operation after adoption, before cleanup takes its locks.
+			change := onRuntimeReuse(func() {
+				if scenario == "damaged" {
+					if err := os.Remove(Executable(current, "rtiddsspy")); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := UninstallSharedRuntime(installerVersion, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var out bytes.Buffer
+			err := UpdateSharedRuntime(UpdateRuntimeOptions{Output: io.MultiWriter(&out, change)})
+			if err == nil || !strings.Contains(err.Error(), "Kept Connext runtime 7.7.0.1.") {
+				t.Fatalf("expected update to keep the previous runtime, got %v, output %q", err, out.String())
+			}
+			if strings.Contains(out.String(), "selected for the next launch") || strings.Contains(out.String(), "is up to date") {
+				t.Fatalf("reported success after replacement changed: %q", out.String())
+			}
+			status, err := InspectSharedRuntime(MinManagedConnextVersion)
+			if err != nil || status.Selected == nil || !status.SelectedOwned || status.Selected.Path != previous {
+				t.Fatalf("previous runtime no longer selected and owned: %+v, %v", status, err)
+			}
+		})
+	}
+}
+
 func TestConcurrentRuntimeUseLockDefersUpdateCleanupAndBlocksUninstall(t *testing.T) {
 	root := managedTestEnvironment(t)
 	home, _ := UserHomeDir()
@@ -745,7 +790,7 @@ func TestRepairAndUninstallBlockedByRuntimeUseLockShowLockPath(t *testing.T) {
 
 	// 3. Deferred previous-runtime cleanup prints the lock file path.
 	var cleanupOut bytes.Buffer
-	releasePreviousRuntimes(root, []sharedInstallationPaths{paths}, &cleanupOut, false)
+	releasePreviousRuntimes(root, artifact, []sharedInstallationPaths{paths}, &cleanupOut, false)
 	if !strings.Contains(cleanupOut.String(), lockPath) {
 		t.Fatalf("expected deferred cleanup output to include lock path %q, got %q", lockPath, cleanupOut.String())
 	}
@@ -758,7 +803,7 @@ func TestRepairAndUninstallBlockedByRuntimeUseLockShowLockPath(t *testing.T) {
 	}
 	err = UninstallSharedRuntime("7.7.0.2", io.Discard)
 	cleanupOut.Reset()
-	releasePreviousRuntimes(root, []sharedInstallationPaths{paths}, &cleanupOut, false)
+	releasePreviousRuntimes(root, artifact, []sharedInstallationPaths{paths}, &cleanupOut, false)
 	_ = repairLock.Release()
 	want := "Connext runtime is in use by another rticloud command.\nLock file: " + lockPath
 	if err == nil || err.Error() != want || !strings.Contains(cleanupOut.String(), want) {
@@ -772,7 +817,7 @@ func TestRepairAndUninstallBlockedByRuntimeUseLockShowLockPath(t *testing.T) {
 	}
 	defer os.RemoveAll(installLockDir)
 	cleanupOut.Reset()
-	releasePreviousRuntimes(root, []sharedInstallationPaths{paths}, &cleanupOut, false)
+	releasePreviousRuntimes(root, artifact, []sharedInstallationPaths{paths}, &cleanupOut, false)
 	if !strings.Contains(cleanupOut.String(), installLockDir) || !strings.Contains(cleanupOut.String(), "Before recovering the lock") {
 		t.Fatalf("expected cleanup output to preserve installation lock path %q and recovery hint, got %q", installLockDir, cleanupOut.String())
 	}
