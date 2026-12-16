@@ -9,11 +9,14 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,6 +28,7 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/gateway"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/clierror"
 	internalconnext "github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext/connexttest"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/edgestore"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/httputil"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/prompt"
@@ -114,7 +118,10 @@ func TestRunUpdateRequiresManager(t *testing.T) {
 }
 
 func TestConfigureConnextDirCreatesAndSelectsDirectory(t *testing.T) {
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	runtime := &Runtime{EdgeStore: edgestore.New(base)}
 	path := filepath.Join(base, "artifacts")
 	for attempt := 0; attempt < 2; attempt++ {
@@ -143,6 +150,28 @@ func TestConfigureConnextDirClassifiesErrors(t *testing.T) {
 	if !errors.As(err, &cause) || !strings.Contains(err.Error(), "--connext-dir") || clierror.From(err).Code != clierror.CodeCommandFailed {
 		t.Fatalf("expected wrapped filesystem failure, got %v", err)
 	}
+}
+
+func TestConfigureConnextDirAcceptsSelectedDirectorySymlink(t *testing.T) {
+	base, outside := t.TempDir(), t.TempDir()
+	link := filepath.Join(base, "linked")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	runtime := &Runtime{EdgeStore: edgestore.New(base)}
+	for _, path := range []string{link, filepath.Join(link, "new")} {
+		if err := runtime.ConfigureConnextDir(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := runtime.EdgeStore.WriteFile(filepath.Join(runtime.EdgeStore.ConnextDir, "artifact"), []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(path, "artifact"))
+		if err != nil || string(data) != "test" {
+			t.Fatalf("selected directory output=%q, %v", data, err)
+		}
+	}
+
 }
 
 func TestDecodeGatewayJSONPassesThroughNotConfiguredError(t *testing.T) {
@@ -250,24 +279,19 @@ func TestRuntimeLogoutRemovesCloudAndWorkspacesCredentials(t *testing.T) {
 
 func managedLicenseRuntime(t *testing.T) (*Runtime, internalconnext.Install, string) {
 	t.Helper()
-	home := t.TempDir()
-	oldHome, oldPlatform := internalconnext.UserHomeDir, internalconnext.Platform
-	internalconnext.UserHomeDir = func() (string, error) { return home, nil }
-	internalconnext.Platform = func() (string, string) { return "linux", "amd64" }
-	t.Cleanup(func() { internalconnext.UserHomeDir, internalconnext.Platform = oldHome, oldPlatform })
-	t.Setenv("NDDSHOME", "")
-	t.Setenv("RTI_LICENSE_FILE", "")
-	path, err := internalconnext.ManagedInstallationPath()
+	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(path, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), internalconnext.InstallationOwnershipFile), []byte(`{"schemaVersion":1,"state":"ready","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return &Runtime{Out: io.Discard}, internalconnext.Install{Path: path, Version: "7.7.0.2"}, filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat")
+	oldHome, oldPlatform := internalconnext.UserHomeDir, internalconnext.Platform
+	internalconnext.UserHomeDir = func() (string, error) { return home, nil }
+	internalconnext.Platform = func() (string, string) { return runtime.GOOS, runtime.GOARCH }
+	t.Setenv("LOCALAPPDATA", home)
+	t.Cleanup(func() { internalconnext.UserHomeDir, internalconnext.Platform = oldHome, oldPlatform })
+	t.Setenv("NDDSHOME", "")
+	t.Setenv("RTI_LICENSE_FILE", "")
+	path := connexttest.Seed(t, internalconnext.PinnedConnextVersion, internalconnext.CLIConsumerID)
+	return &Runtime{Out: io.Discard}, internalconnext.Install{Path: path, Version: internalconnext.PinnedConnextVersion}, filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat")
 }
 
 // licensePrompts uses each application's real adapters, including the shared
@@ -478,14 +502,8 @@ func TestEnsureConnextLicenseUsesEnvironmentDirectly(t *testing.T) {
 				}
 				source = environmentPath
 			} else if scenario == "relative-file" {
-				cwd, err := os.Getwd()
-				if err != nil {
-					t.Fatal(err)
-				}
-				environmentPath, err = filepath.Rel(cwd, source)
-				if err != nil {
-					t.Fatal(err)
-				}
+				t.Chdir(filepath.Dir(source))
+				environmentPath = filepath.Base(source)
 			} else if scenario == "quoted-file" {
 				environmentPath = "\"" + source + "\""
 			}
@@ -625,18 +643,6 @@ func runtimeTextResponse(statusCode int, body string) *http.Response {
 
 func TestReturningProjectIgnoresSavedConnextPath(t *testing.T) {
 	_, install, _ := managedLicenseRuntime(t)
-	if err := os.MkdirAll(filepath.Join(install.Path, "bin"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range []string{"rtiroutingservice", "rtiddsspy", "rticollectorservicelite"} {
-		if err := os.WriteFile(internalconnext.Executable(install.Path, tool), []byte("test executable"), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	metadata := `<rti><host><base_version>` + install.Version + `</base_version><install_dirname>` + filepath.Base(install.Path) + `</install_dirname></host></rti>`
-	if err := os.WriteFile(filepath.Join(install.Path, "rti_versions.xml"), []byte(metadata), 0600); err != nil {
-		t.Fatal(err)
-	}
 	values := map[string]any{"runtime": map[string]any{"connext_home": "obsolete-installation"}}
 	for _, skip := range []bool{false, true} {
 		var out bytes.Buffer
@@ -649,7 +655,11 @@ func TestReturningProjectIgnoresSavedConnextPath(t *testing.T) {
 }
 
 func TestRuntimeNDDSHOMEConfirmationAndSkipPreflight(t *testing.T) {
-	directory := filepath.Join(t.TempDir(), "rti_connext_dds-7.7.0")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := filepath.Join(base, "rti_connext_dds-7.7.0")
 	if err := os.MkdirAll(filepath.Join(directory, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -671,13 +681,95 @@ func TestRuntimeNDDSHOMEConfirmationAndSkipPreflight(t *testing.T) {
 		}
 	}
 	// Initial setup has already asked, so do not ask again before launch.
-	values := map[string]any{"runtime": map[string]any{"connext_home": directory}}
+	selected := filepath.Join(t.TempDir(), "selected-install")
+	if err := os.Symlink(directory, selected); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	values := map[string]any{"runtime": map[string]any{"connext_home": selected}}
 	result, err := resolveRuntimeConnext(values, false, false, internalconnext.ConfirmationFromSelector(func(string, []string, string) (string, error) {
 		t.Fatal("duplicate confirmation")
 		return "", nil
 	}), internalconnext.DiscoveryOptions{})
 	if err != nil || result.Path != directory {
 		t.Fatalf("%#v %v", result, err)
+	}
+}
+
+func TestInvalidExplicitPathDoesNotOverwriteCleanedDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix resolves directory components before ..")
+	}
+	for _, kind := range []string{"config", "cloud", "workspaces"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			existing := filepath.Join(root, "existing.json")
+			setupWrite(t, existing, "keep")
+			path := root + "/missing/../existing.json"
+			var err error
+			switch kind {
+			case "config":
+				err = config.New(path).WriteConfig(map[string]string{"region": "test"})
+			case "cloud":
+				err = auth.New(nil, path).SaveAccessToken("fixture", 3600)
+			case "workspaces":
+				err = auth.NewEvaluationManager(path).SaveAccessToken("fixture", 3600)
+			}
+			if err == nil || setupRead(t, existing) != "keep" {
+				t.Fatalf("invalid path must fail without overwriting the existing file, error=%v", err)
+			}
+		})
+	}
+}
+
+func TestCleanupRejectsLinkedDirectories(t *testing.T) {
+	for _, kind := range []string{"gateway", "collector", "agent", "logout", "legacy logout"} {
+		t.Run(kind, func(t *testing.T) {
+			home, outside := t.TempDir(), t.TempDir()
+			for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA"} {
+				t.Setenv(key, home)
+			}
+			rt := NewRuntime(t.TempDir(), io.Discard)
+			var link, name string
+			var cleanup func() error
+			switch kind {
+			case "gateway", "collector":
+				setupWrite(t, rt.Gateway.ConfigPath(), "keep")
+				link, name, cleanup = rt.Gateway.RoutingDir(), "client.key", rt.Gateway.Reset
+				if kind == "collector" {
+					setupWrite(t, filepath.Join(link, name), "keep")
+					link = filepath.Join(rt.Gateway.CollectorDir(), "secure")
+				}
+			case "agent":
+				link, name, cleanup = rt.EdgeStore.AgentDir(), "state.json", rt.EdgeSyncAgent.Reset
+			case "logout", "legacy logout":
+				link, name, cleanup = filepath.Dir(rt.Auth.TokenPath), "credentials.json", rt.Logout
+				if kind == "legacy logout" {
+					link = filepath.Join(home, ".rticloud")
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, link); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			sentinel := filepath.Join(outside, name)
+			setupWrite(t, sentinel, "keep")
+			if err := cleanup(); !errors.Is(err, os.ErrInvalid) {
+				t.Errorf("expected path rejection, got %v", err)
+			}
+			if setupRead(t, sentinel) != "keep" {
+				t.Fatal("external file changed")
+			}
+			if kind == "gateway" || kind == "collector" {
+				if setupRead(t, rt.Gateway.ConfigPath()) != "keep" {
+					t.Fatal("reset changed config before checking credentials")
+				}
+			}
+			if kind == "collector" && setupRead(t, filepath.Join(rt.Gateway.RoutingDir(), name)) != "keep" {
+				t.Fatal("reset changed routing credentials before checking Collector")
+			}
+		})
 	}
 }
 
@@ -732,5 +824,56 @@ func TestAPIAdaptersAndPresentationPreserveErrorCategories(t *testing.T) {
 		if !errors.Is(err, authErr) || clierror.From(err).ExitCode() != 3 {
 			t.Fatalf("%s presentation lost authentication: %v", command, err)
 		}
+	}
+}
+
+func TestAgentIdentityGenerationAndRenewalThroughTemporaryBaseSymlink(t *testing.T) {
+	base := t.TempDir()
+	selected := filepath.Join(t.TempDir(), "temporary")
+	if err := os.Symlink(base, selected); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	keyPath, csrPath, err := generateAgentKeyAndCSR("initial", "org", selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCSR := func(path string) *x509.CertificateRequest {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, _ := pem.Decode(data)
+		if block == nil {
+			t.Fatal("missing CSR PEM")
+		}
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := csr.CheckSignature(); err != nil {
+			t.Fatal(err)
+		}
+		return csr
+	}
+	initial := readCSR(csrPath)
+	if initial.Subject.CommonName != "initial" {
+		t.Fatal("wrong initial subject")
+	}
+	csrPath, err = generateAgentCSRFromKey("renewed", "org", key, selected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed := readCSR(csrPath)
+	if renewed.Subject.CommonName != "renewed" || !bytes.Equal(initial.RawSubjectPublicKeyInfo, renewed.RawSubjectPublicKeyInfo) {
+		t.Fatal("renewal changed key or used wrong subject")
+	}
+	stored, err := os.ReadFile(filepath.Join(base, "identity.key"))
+	if err != nil || !bytes.Equal(stored, key) {
+		t.Fatal("key did not reach selected base or was changed")
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/common"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/fileoutput"
 )
 
 type Install struct {
@@ -197,8 +198,12 @@ func DiscoverInstall(env map[string]string, options DiscoveryOptions) (Install, 
 		home = env["NDDSHOME"]
 	}
 	if home != "" {
-		if inShared, err := pathWithinSharedStore(home); err == nil && inShared {
-			return resolveSharedNDDSHome(home, options)
+		// Classify the same directory we will launch, including aliases with "..".
+		resolved, resolveErr := fileoutput.ResolveDirectory(home)
+		if resolveErr == nil {
+			if inShared, err := pathWithinSharedStore(resolved); err == nil && inShared {
+				return resolveSharedNDDSHome(resolved, options)
+			}
 		}
 		useOverride := options.AcceptExternalNDDSHome
 		if !useOverride {
@@ -212,7 +217,10 @@ func DiscoverInstall(env map[string]string, options DiscoveryOptions) (Install, 
 			useOverride = answer
 		}
 		if useOverride {
-			install, err := ValidateInstall(home, options)
+			if resolveErr != nil {
+				return Install{}, resolveErr
+			}
+			install, err := ValidateInstall(resolved, options)
 			if err == nil {
 				install.Reason = "selected via $NDDSHOME"
 			}
@@ -363,15 +371,7 @@ func downloadFileWithDescription(url string, targetPath string, description stri
 	if response.StatusCode != http.StatusOK {
 		return common.UserError{Message: fmt.Sprintf("%s download failed: %s", description, response.Status)}
 	}
-	file, err := os.Create(targetPath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if _, err := io.Copy(file, response.Body); err != nil {
-		return err
-	}
-	return nil
+	return fileoutput.Copy(targetPath, response.Body, 0o666)
 }
 
 func normalizeOptions(options DiscoveryOptions) DiscoveryOptions {

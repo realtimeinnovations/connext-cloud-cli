@@ -33,7 +33,11 @@ func TestExternalLaunchDoesNotNeedWritableRuntimeStore(t *testing.T) {
 	home := connexttest.Home(t)
 	// A regular file blocks lock creation even when tests run with elevated privileges.
 	setupWrite(t, filepath.Join(home, ".rti", "rticloud"), "unavailable")
-	dir := filepath.Join(t.TempDir(), "rti_connext_dds-7.7.0.2")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "rti_connext_dds-7.7.0.2")
 	t.Setenv("NDDSHOME", dir)
 	for _, tool := range []string{"rtiddsspy", "rtiroutingservice"} {
 		setupWrite(t, internalconnext.Executable(dir, tool), "launcher")

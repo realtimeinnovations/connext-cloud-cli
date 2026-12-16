@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/common"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/fileoutput"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/tui"
@@ -62,7 +63,7 @@ func rtiRoot() (string, error) {
 		return "", fmt.Errorf("cannot determine user home directory")
 	}
 	platform, _ := Platform()
-	return rtipaths.Root(home, platform, os.Getenv("LOCALAPPDATA")), nil
+	return rtipaths.ResolveRoot(home, platform, os.Getenv("LOCALAPPDATA"))
 }
 
 // managedRoot returns the shared RTI installations root (~/.rti/installations
@@ -361,7 +362,7 @@ func installSharedArtifact(options DiscoveryOptions, artifact installerArtifact,
 	if err := safeManagedPath(rti, logs); err != nil {
 		return Install{}, false, err
 	}
-	if err := os.MkdirAll(logs, 0o755); err != nil {
+	if err := fileoutput.MkdirAll(logs, 0o755); err != nil {
 		return Install{}, false, err
 	}
 

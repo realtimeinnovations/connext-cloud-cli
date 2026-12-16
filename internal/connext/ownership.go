@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/fileoutput"
 )
 
 const (
@@ -384,11 +386,7 @@ func readInstallationOwnership(prefix string) (*InstallationOwnership, error) {
 
 func writeInstallationOwnership(prefix string, ownership *InstallationOwnership) error {
 	filename := filepath.Join(prefix, InstallationOwnershipFile)
-	if info, err := os.Lstat(filename); err == nil {
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("The installation ownership metadata is not a regular file.")
-		}
-	} else if !os.IsNotExist(err) {
+	if err := fileoutput.Validate(filename, fileoutput.File); err != nil {
 		return err
 	}
 	encoded, err := marshalInstallationOwnership(ownership)
@@ -493,7 +491,7 @@ func withInstallationLock(root string, operation func() error) error {
 	if err := assertSharedRootSafe(root); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(root, 0o700); err != nil {
+	if err := fileoutput.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
 	if info, err := os.Lstat(root); err != nil {
@@ -574,7 +572,7 @@ func runtimeUseLockPath() (string, error) {
 		return "", err
 	}
 	lockPath := filepath.Join(dir, runtimeUseLockFileName)
-	if err := safeManagedPath(rti, lockPath); err != nil {
+	if err := fileoutput.ValidateWithin(rti, lockPath, fileoutput.File); err != nil {
 		return "", err
 	}
 	return lockPath, nil
@@ -585,12 +583,7 @@ func openRuntimeUseLockFile() (*os.File, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		return nil, "", err
-	}
-	if info, err := os.Lstat(lockPath); err == nil && !info.Mode().IsRegular() {
-		return nil, "", fmt.Errorf("runtime use lock path is not a regular file: %s", lockPath)
-	} else if err != nil && !os.IsNotExist(err) {
+	if err := fileoutput.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, "", err
 	}
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
@@ -688,7 +681,7 @@ func prepareSharedInstallation(paths sharedInstallationPaths, consumer string) e
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	if err := os.MkdirAll(paths.Prefix, 0o755); err != nil {
+	if err := fileoutput.MkdirAll(paths.Prefix, 0o755); err != nil {
 		return err
 	}
 	return writeInstallationOwnership(paths.Prefix, &InstallationOwnership{
@@ -767,7 +760,7 @@ func releaseSharedInstallation(paths sharedInstallationPaths, consumer string) (
 		result.Err = err
 		return result, nil
 	}
-	if err := os.Remove(filepath.Join(paths.Prefix, InstallationOwnershipFile)); err != nil && !os.IsNotExist(err) {
+	if err := fileoutput.RemoveFile(filepath.Join(paths.Prefix, InstallationOwnershipFile)); err != nil {
 		result.Status = ReleaseRemovalFailed
 		result.Err = err
 		return result, nil

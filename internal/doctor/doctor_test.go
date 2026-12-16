@@ -46,6 +46,11 @@ func writeFile(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
+
+func fixtureLicensePath(home string) string {
+	return filepath.Join(rtipaths.Root(home, runtime.GOOS, os.Getenv("LOCALAPPDATA")), "rticloud", "licenses", "rti_license.dat")
+}
+
 func fixture(t *testing.T) (Options, string, connext.Install) {
 	t.Helper()
 	home := connexttest.Home(t)
@@ -64,7 +69,7 @@ func fixture(t *testing.T) (Options, string, connext.Install) {
 	writeFile(t, manager.TokenPath, `{"access_token":"SECRET_SAVED","expires_at":"2026-10-04T20:00:00Z"}`)
 	path := connexttest.Seed(t, "7.7.0.2", "rticloud")
 	license := "FEATURE RTIPRO RTI 4. 12-oct-2026 0 SIGN=SECRET_LICENSE\nFEATURE RTISECURITY RTI 5. 12-oct-2026 0 SIGN=SECRET_LICENSE\nFEATURE RTIRWT RTI 6. 12-oct-2026 0 SIGN=SECRET_LICENSE"
-	writeFile(t, filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat"), license)
+	writeFile(t, fixtureLicensePath(home), license)
 	writeFile(t, filepath.Join(path, "rti_license.dat"), license)
 	project := filepath.Join(home, "project")
 	gatewayPath, spyPath := filepath.Join(project, ".connext", "gateway.yaml"), filepath.Join(project, ".connext", "spy.yaml")
@@ -318,9 +323,9 @@ func TestLocalFailuresRemainScoped(t *testing.T) {
 	}
 }
 
-func TestSymlinkedRTIRootBlocksManagedChecks(t *testing.T) {
+func TestSymlinkedManagedChildBlocksManagedChecks(t *testing.T) {
 	o, home, _ := fixture(t)
-	rtiRoot := filepath.Join(home, ".rti")
+	rtiRoot := filepath.Join(rtipaths.Root(home, runtime.GOOS, os.Getenv("LOCALAPPDATA")), "installations")
 	target := filepath.Join(home, "rti-target")
 	if err := os.Rename(rtiRoot, target); err != nil {
 		t.Fatal(err)
@@ -332,7 +337,7 @@ func TestSymlinkedRTIRootBlocksManagedChecks(t *testing.T) {
 	r := Run(context.Background(), o)
 	c := check(t, r, "managed_connext")
 	if c.Status != CheckFail || c.Code != "CONNEXT_INVALID" || c.RequiredAction != "update_connext_runtime" {
-		t.Fatalf("symlinked RTI root should block installation: %+v", c)
+		t.Fatalf("symlinked installations directory should block installation: %+v", c)
 	}
 	if r.Healthy || r.ExitCode != 1 {
 		t.Fatalf("expected unhealthy report with exit 1: %+v", r)
@@ -445,7 +450,7 @@ func TestLicenseInspectionUsesSymlinkedEnvironmentWithoutCopying(t *testing.T) {
 
 func TestLicenseInspectionRequiresImportEvenWhenLocalCopyMatches(t *testing.T) {
 	o, home, install := fixture(t)
-	if err := os.Remove(filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat")); err != nil {
+	if err := os.Remove(fixtureLicensePath(home)); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(install.Path, "rti_license.dat"), "FEATURE RTIPRO RTI 4. permanent SECRET_LICENSE\nFEATURE RTISECURITY RTI 5. permanent SECRET_LICENSE\nFEATURE RTIRWT RTI 6. permanent SECRET_LICENSE")
@@ -462,7 +467,7 @@ func TestLicenseInspectionRequiresImportEvenWhenLocalCopyMatches(t *testing.T) {
 func TestDoctorReportsRequiredLicenseFeatureProblems(t *testing.T) {
 	o, home, install := fixture(t)
 	contents := "FEATURE RTIPRO RTI 4. permanent SECRET_LICENSE\nFEATURE RTISECURITY RTI 5. permanent SECRET_LICENSE"
-	writeFile(t, filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat"), contents)
+	writeFile(t, fixtureLicensePath(home), contents)
 	writeFile(t, filepath.Join(install.Path, "rti_license.dat"), contents)
 	before := snapshot(t, home)
 	r := Run(context.Background(), o)
@@ -573,7 +578,7 @@ func TestRequestedTimeoutOverridesInheritedClientTimeout(t *testing.T) {
 
 func TestDoctorRetainsExpiredAndDifferentLicenseDiagnostics(t *testing.T) {
 	options, home, install := fixture(t)
-	shared := filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat")
+	shared := fixtureLicensePath(home)
 	writeFile(t, shared, "FEATURE CONNEXTPRO RTI 7. 01-jan-2000 SIGN=SECRET_LICENSE\n")
 	writeFile(t, filepath.Join(install.Path, "rti_license.dat"), "FEATURE CONNEXTPRO RTI 7. permanent SIGN=SECRET_LICENSE\n")
 	before := snapshot(t, home)
@@ -597,7 +602,7 @@ func TestDoctorRecoveryAdviceAccountsForAlternativesAndCopy(t *testing.T) {
 	for _, scenario := range []string{"expired-alternative", "expiring-alternative", "needs-renewal", "different-copy", "missing-copy"} {
 		t.Run(scenario, func(t *testing.T) {
 			options, home, install := fixture(t)
-			saved := filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat")
+			saved := fixtureLicensePath(home)
 			local := filepath.Join(install.Path, "rti_license.dat")
 			permanent := "FEATURE CONNEXTPRO RTI 7. permanent SIGN=TEST_ONLY\n"
 			expiring := "FEATURE CONNEXTPRO RTI 7. " + options.Now.AddDate(0, 0, 7).Format("02-Jan-2006") + " SIGN=TEST_ONLY\n"

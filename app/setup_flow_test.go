@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/realtimeinnovations/connext-cloud-cli/common"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext/connexttest"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/tui"
 	"github.com/realtimeinnovations/connext-cloud-cli/spy"
@@ -55,6 +57,11 @@ type setupFixture struct {
 
 func newSetupFixture(t *testing.T, input string) *setupFixture {
 	t.Helper()
+	return newSetupFixtureAt(t, input, t.TempDir())
+}
+
+func newSetupFixtureAt(t *testing.T, input, workDir string) *setupFixture {
+	t.Helper()
 	home := t.TempDir()
 	for _, key := range []string{"HOME", "USERPROFILE", "LOCALAPPDATA"} {
 		t.Setenv(key, home)
@@ -64,7 +71,7 @@ func newSetupFixture(t *testing.T, input string) *setupFixture {
 	}
 	oldHome, oldPlatform, oldPaths := connext.UserHomeDir, connext.Platform, rtipaths.UserHomeDir
 	connext.UserHomeDir = func() (string, error) { return home, nil }
-	connext.Platform = func() (string, string) { return "linux", "amd64" }
+	connext.Platform = func() (string, string) { return runtime.GOOS, runtime.GOARCH }
 	rtipaths.UserHomeDir = connext.UserHomeDir
 	t.Cleanup(func() { connext.UserHomeDir, connext.Platform, rtipaths.UserHomeDir = oldHome, oldPlatform, oldPaths })
 	oldTransport := http.DefaultTransport
@@ -74,17 +81,8 @@ func newSetupFixture(t *testing.T, input string) *setupFixture {
 	})
 	t.Cleanup(func() { http.DefaultTransport = oldTransport })
 	f := &setupFixture{replies: map[string][]setupReply{}}
-	var err error
-	f.install, err = connext.ManagedInstallationPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	setupWrite(t, filepath.Join(filepath.Dir(f.install), connext.InstallationOwnershipFile), `{"schemaVersion":1,"state":"ready","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`)
-	setupWrite(t, filepath.Join(f.install, "rti_versions.xml"), `<rti><host><base_version>7.7.0.2</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
-	for _, name := range []string{"rtiroutingservice", "rtiddsspy", "rticollectorservicelite"} {
-		setupWrite(t, connext.Executable(f.install, name), "fixture executable")
-	}
-	f.runtime = NewRuntime(t.TempDir(), &f.out)
+	f.install = connexttest.Seed(t, connext.PinnedConnextVersion, connext.CLIConsumerID)
+	f.runtime = NewRuntime(workDir, &f.out)
 	if err := f.runtime.Config.WriteConfig(map[string]string{"api_host": "https://setup.invalid/api/v1", "region": "us-east-2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -434,17 +432,29 @@ func TestSetupReportsCloudFailureWithoutWritingArtifact(t *testing.T) {
 	}
 }
 
+func setupCredentialFiles(command string) []string {
+	files := []string{"client.crt", "identity_ca.crt", "permissions_ca.crt", "governance.p7s", "permissions.p7s", "psk.key"}
+	if command == "spy" {
+		files[3], files[4] = "signed_governance.p7s", "signed_permissions.p7s"
+	}
+	return files
+}
+
 func TestSetupRegistersAndReusesRealSecureCredentials(t *testing.T) {
 	for _, tc := range []struct {
-		command string
-		nested  bool
+		command        string
+		nested, linked bool
 	}{
 		{command: "gateway"}, {command: "collector"}, {command: "spy"},
 		{command: "gateway", nested: true}, {command: "collector", nested: true}, {command: "spy", nested: true},
+		{command: "gateway", linked: true}, {command: "collector", linked: true}, {command: "spy", linked: true},
 	} {
 		shape := "top-level"
 		if tc.nested {
 			shape = "nested"
+		}
+		if tc.linked {
+			shape = "linked project"
 		}
 		t.Run(tc.command+"/"+shape, func(t *testing.T) {
 			command := tc.command
@@ -455,7 +465,15 @@ func TestSetupRegistersAndReusesRealSecureCredentials(t *testing.T) {
 			if command == "spy" {
 				input, template, clientField = "1\n1\n", "app_1", "app_client_id"
 			}
-			f := newSetupFixture(t, input)
+			workDir := t.TempDir()
+			if tc.linked {
+				selected := filepath.Join(t.TempDir(), "project")
+				if err := os.Symlink(workDir, selected); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+				workDir = selected
+			}
+			f := newSetupFixtureAt(t, input, workDir)
 			body := f.replies["GET /databuses/"+resource][0].body.(map[string]any)
 			if tc.nested {
 				config, _ := body["config"].(map[string]any)
@@ -467,14 +485,13 @@ func TestSetupRegistersAndReusesRealSecureCredentials(t *testing.T) {
 			} else {
 				body["secure"] = true
 			}
-			files := []string{"client.crt", "identity_ca.crt", "permissions_ca.crt", "governance.p7s", "permissions.p7s", "psk.key"}
+			files := setupCredentialFiles(command)
 			targetDir := f.runtime.Gateway.RoutingDir()
 			if command == "collector" {
 				targetDir = filepath.Join(f.runtime.Gateway.CollectorDir(), "secure")
 			}
 			if command == "spy" {
 				targetDir = filepath.Join(f.runtime.Spy.AppDir(), "generated", "security")
-				files[3], files[4] = "signed_governance.p7s", "signed_permissions.p7s"
 			}
 			secureFiles := map[string]any{}
 			for _, name := range files {
@@ -643,6 +660,72 @@ printf 'setup-process-ready\n'
 			if log := setupRead(t, logPath); !strings.Contains(log, "setup-process-ready") {
 				t.Fatalf("process output missing from log: %s", log)
 			}
+			for path, want := range map[string]os.FileMode{filepath.Dir(logPath): 0o700, logPath: 0o600} {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Mode().Perm(); got != want {
+					t.Errorf("%s permissions = %o, want %o", path, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Exercise preflight through real Runtime wiring and HTTP adapters. Rejection
+// must preserve existing credentials and avoid a registration request.
+func TestProjectCredentialPreflightBeforeRegistrationOrReuse(t *testing.T) {
+	for _, command := range []string{"gateway", "collector", "spy"} {
+		t.Run(command, func(t *testing.T) {
+			f := newSetupFixture(t, "")
+			resource := "inventory"
+			values := map[string]any{"databus": resource, "templates": map[string]any{"gateway": "gw", "app": "app_1"}}
+			target := f.runtime.Gateway.RoutingDir()
+			if command == "collector" {
+				resource = "inventory-obs"
+				values = map[string]any{"observability": resource, "templates": map[string]any{"collector": "collector"}}
+				target = filepath.Join(f.runtime.Gateway.CollectorDir(), "secure")
+			}
+			if command == "spy" {
+				target = filepath.Join(f.runtime.Spy.AppDir(), "generated", "security")
+			}
+			f.reply("GET /databuses/"+resource, map[string]any{"secure": true})
+			if err := os.MkdirAll(filepath.Join(target, "client.key"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			checkRejected := func(wantEntries int) {
+				t.Helper()
+				var err error
+				if command == "spy" {
+					_, err = f.runtime.Spy.EnsureSecureArtifacts(values)
+				} else {
+					_, _, err = f.runtime.Gateway.EnsureSecureArtifacts(values)
+				}
+				if !errors.Is(err, os.ErrInvalid) {
+					t.Fatalf("want unsafe output error, got %v", err)
+				}
+				if len(f.posts()) != 0 {
+					t.Fatal("invalid credential destination registered a client")
+				}
+				if got := setupRead(t, filepath.Join(target, "client.crt")); got != "existing certificate" {
+					t.Fatalf("certificate changed: %q", got)
+				}
+				if entries, err := os.ReadDir(target); err != nil || len(entries) != wantEntries {
+					t.Fatalf("preflight changed outputs: %v, %v", entries, err)
+				}
+			}
+			setupWrite(t, filepath.Join(target, "client.crt"), "existing certificate")
+			checkRejected(2)
+
+			// Once all names exist, the directory named client.key must still block reuse.
+			files := setupCredentialFiles(command)
+			for _, name := range files {
+				if name != "client.crt" {
+					setupWrite(t, filepath.Join(target, name), "fixture "+name)
+				}
+			}
+			checkRejected(len(files) + 1)
 		})
 	}
 }

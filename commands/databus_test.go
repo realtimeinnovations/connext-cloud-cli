@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -343,7 +344,20 @@ func TestObservabilityRejectsUnexpectedTerminalStates(t *testing.T) {
 }
 
 func TestLicenseJSONReportsSavedArtifact(t *testing.T) {
-	target := filepath.Join(t.TempDir(), "rti_license.dat")
+	t.Chdir(t.TempDir())
+	target := "rti_license.dat"
+	if runtime.GOOS != "windows" {
+		if err := os.MkdirAll("storage/project", 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("storage/project", "link"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		target = "link/../rti_license.dat"
+	}
 	api := &fakeAPI{responses: map[string]*http.Response{"POST /licenses": newTextResponse(http.StatusOK, "LICENSE DATA")}}
 	var out bytes.Buffer
 	runner := New(api, &out)
@@ -360,8 +374,16 @@ func TestLicenseJSONReportsSavedArtifact(t *testing.T) {
 			ArtifactPath string `json:"artifact_path"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.Data.ArtifactPath != target {
-		t.Fatalf("missing artifact path: %s (%v)", out.String(), err)
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || !filepath.IsAbs(result.Data.ArtifactPath) {
+		t.Fatalf("missing absolute artifact path: %s (%v)", out.String(), err)
+	}
+	if data, err := os.ReadFile(result.Data.ArtifactPath); err != nil || !bytes.Equal(data, body) {
+		t.Fatalf("reported path does not contain the license: %q (%v)", data, err)
+	}
+	if runtime.GOOS != "windows" {
+		if data, err := os.ReadFile("rti_license.dat"); err != nil || string(data) != "keep" {
+			t.Fatalf("unrelated file changed: %q (%v)", data, err)
+		}
 	}
 	negative := -1
 	out.Reset()

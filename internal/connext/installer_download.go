@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/fileoutput"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 )
 
@@ -42,10 +43,7 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 		}
 	}
 	target := filepath.Join(directory, fmt.Sprintf("%s-%s", strings.ToLower(digest), filepath.Base(url)))
-	if info, err := os.Lstat(target); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("installer cache path is not a regular file: %s", target)
-		}
+	if _, err := fileoutput.StatFile(target); err == nil {
 		if verifyInstallerContext(ctx, target, digest) == nil {
 			fmt.Fprintln(out, "Using verified cached Connext installer.")
 			return target, nil
@@ -106,15 +104,11 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 		return "", err
 	}
 	// Never traverse an existing symlink or replace unrelated non-file entries.
-	if info, err := os.Lstat(target); err == nil {
-		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("installer cache path is not a regular file: %s", target)
-		}
-	} else if !os.IsNotExist(err) {
+	if err := fileoutput.Validate(target, fileoutput.File); err != nil {
 		return "", err
 	}
 	if err := atomicReplaceFile(part.Name(), target); err != nil {
-		if info, statErr := os.Lstat(target); statErr == nil && info.Mode().IsRegular() && verifyInstallerContext(ctx, target, digest) == nil {
+		if _, statErr := fileoutput.StatFile(target); statErr == nil && verifyInstallerContext(ctx, target, digest) == nil {
 			fmt.Fprintln(out, "Connext installer download verified.")
 			return target, nil
 		}
@@ -125,7 +119,11 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 }
 
 func writableDownloadDirectory(directory string) (string, error) {
-	if err := os.MkdirAll(directory, 0o700); err != nil {
+	directory, err := fileoutput.ResolveDirectory(directory)
+	if err != nil {
+		return "", err
+	}
+	if err := fileoutput.MkdirAll(directory, 0o700); err != nil {
 		return "", err
 	}
 	probe, err := os.CreateTemp(directory, ".rticloud-write-check-*")

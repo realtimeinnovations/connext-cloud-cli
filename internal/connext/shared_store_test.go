@@ -168,6 +168,58 @@ func TestStudioBidirectionalReuseAndAdoptionClearsPendingRemoval(t *testing.T) {
 	}
 }
 
+func TestSharedNDDSHomeResolvesLinkBeforeParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows normalizes .. before following directory links")
+	}
+	root := managedTestEnvironment(t)
+	dir := writeSharedFixtureWithOwners(t, root, installerVersion, []string{"connext-studio"})
+	link := filepath.Join(t.TempDir(), "tools")
+	if err := os.Symlink(filepath.Join(dir, "bin"), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// Joining would erase the link before the CLI gets to resolve it.
+	install, err := DiscoverInstall(map[string]string{"NDDSHOME": link + "/.."}, DiscoveryOptions{})
+	if err != nil || install.Path != dir {
+		t.Fatalf("expected shared runtime without an external prompt, got %+v, %v", install, err)
+	}
+}
+
+func TestRelocatedRTIRootSharesRuntimeAndKeepsCLIStateSeparate(t *testing.T) {
+	root := managedTestEnvironment(t)
+	storage, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(storage, filepath.Dir(root)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	shared := filepath.Join(storage, "installations")
+	dir := writeSharedFixtureWithOwners(t, shared, installerVersion, []string{"connext-studio"})
+	relative, err := filepath.Rel(shared, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// NDDSHOME through the original .rti path must still acquire shared ownership.
+	install, err := DiscoverInstall(map[string]string{"NDDSHOME": filepath.Join(root, relative)}, DiscoveryOptions{})
+	if err != nil || install.Path != dir || !IsManagedInstallation(install) {
+		t.Fatalf("relocated runtime: %+v, %v", install, err)
+	}
+	lock, err := LockRuntimeForLaunch(install, DiscoveryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	private := filepath.Join(storage, "rticloud")
+	err = UninstallSharedRuntime(installerVersion, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), ErrRuntimeInUse.Error()) || !strings.Contains(err.Error(), filepath.Join(private, runtimeUseLockFileName)) {
+		t.Fatalf("uninstall during launch: %v", err)
+	}
+	if license, err := SavedLicensePath(); err != nil || license != filepath.Join(private, "licenses", LicenseFileName) {
+		t.Fatalf("license path = %q, %v", license, err)
+	}
+}
+
 func TestDistinctSHA256UsesSeparateDirectoryAndShortCollisionFails(t *testing.T) {
 	root := managedTestEnvironment(t)
 	a1 := buildSharedInstallationPaths(root, "7.7.0.2", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "linux_x64")
