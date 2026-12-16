@@ -636,7 +636,7 @@ func releasePreviousRuntimes(root string, targets []sharedInstallationPaths, out
 			lockPath = useErr.Path
 		}
 		for _, target := range targets {
-			fmt.Fprintf(out, "Kept Connext runtime %s. Stop Gateway and Spy, then run rticloud runtime uninstall %s.\n", target.Version, target.Version)
+			fmt.Fprintf(out, "Kept Connext runtime %s. %s, then run rticloud runtime uninstall %s.\n", target.Version, runtimeUseHint, target.Version)
 		}
 		if lockPath != "" {
 			fmt.Fprintf(out, "Lock file: %s\n", lockPath)

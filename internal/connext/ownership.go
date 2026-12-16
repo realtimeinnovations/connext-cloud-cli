@@ -26,11 +26,12 @@ const (
 	InstallationOwnershipFile = "installation.json"
 	InstallationLockDirName   = ".installation-lock"
 	runtimeUseLockFileName    = ".runtime-use.lock"
+	runtimeUseHint            = "Wait for maintenance to finish or stop any running Gateway or Spy commands"
 	maxSafeJSONInteger        = int64(9007199254740991)
 )
 
 var (
-	ErrRuntimeInUse               = errors.New("Gateway or Spy is currently using the Connext runtime")
+	ErrRuntimeInUse               = errors.New("The Connext runtime is busy")
 	ErrUncertainInstallerShutdown = errors.New("installer process shutdown could not be verified")
 	ErrShortHashCollision         = errors.New("shared installation checksum does not match its ownership metadata")
 	sha256LowerRE                 = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -78,7 +79,7 @@ type RuntimeUseLockError struct {
 }
 
 func (e *RuntimeUseLockError) Error() string {
-	return fmt.Sprintf("Gateway or Spy is currently using the Connext runtime (lock file: %s). Stop Gateway and Spy, then retry.", e.Path)
+	return fmt.Sprintf("%s. %s, then retry.\nLock file: %s", ErrRuntimeInUse, runtimeUseHint, e.Path)
 }
 
 func (e *RuntimeUseLockError) Unwrap() error {

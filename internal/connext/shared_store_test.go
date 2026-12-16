@@ -322,7 +322,7 @@ func TestConcurrentRuntimeUseLockDefersUpdateCleanupAndBlocksUninstall(t *testin
 	})
 
 	// Uninstall while in use must fail without touching files.
-	if err := UninstallSharedRuntime("7.7.0.1", io.Discard); err == nil || !strings.Contains(err.Error(), "Stop Gateway and Spy") {
+	if err := UninstallSharedRuntime("7.7.0.1", io.Discard); err == nil || !strings.Contains(err.Error(), "Gateway") || !strings.Contains(err.Error(), "Spy") {
 		t.Fatalf("expected active-use error on uninstall, got %v", err)
 	}
 	if _, err := os.Stat(prevDir); err != nil {
@@ -337,7 +337,7 @@ func TestConcurrentRuntimeUseLockDefersUpdateCleanupAndBlocksUninstall(t *testin
 		t.Fatalf("update during active use failed: %v", err)
 	}
 	if !strings.Contains(out.String(), "Connext runtime 7.7.0.2 selected for the next launch.") ||
-		!strings.Contains(out.String(), "Stop Gateway and Spy, then run rticloud runtime uninstall 7.7.0.1.") {
+		!strings.Contains(out.String(), "rticloud runtime uninstall 7.7.0.1") {
 		t.Fatalf("expected deferred previous-runtime hint, got %q", out.String())
 	}
 	// 7.7.0.1 must still exist and still be owned by CLI.
@@ -750,8 +750,21 @@ func TestRepairAndUninstallBlockedByRuntimeUseLockShowLockPath(t *testing.T) {
 		t.Fatalf("expected deferred cleanup output to include lock path %q, got %q", lockPath, cleanupOut.String())
 	}
 
-	// 4. Previous-runtime cleanup encountering a held .installation-lock preserves its path and recovery hint.
+	// A repair holds the same lock exclusively, even when no tools are running.
 	_ = sharedUseLock.Release()
+	repairLock, err := TryAcquireRuntimeUseExclusive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = UninstallSharedRuntime("7.7.0.2", io.Discard)
+	cleanupOut.Reset()
+	releasePreviousRuntimes(root, []sharedInstallationPaths{paths}, &cleanupOut, false)
+	_ = repairLock.Release()
+	if err == nil || !strings.Contains(err.Error(), "maintenance") || !strings.Contains(cleanupOut.String(), "maintenance") {
+		t.Fatalf("expected maintenance guidance during repair, got uninstall=%v cleanup=%q", err, cleanupOut.String())
+	}
+
+	// Previous-runtime cleanup encountering a held .installation-lock preserves its path and recovery hint.
 	installLockDir := filepath.Join(root, InstallationLockDirName)
 	if err := os.MkdirAll(installLockDir, 0o700); err != nil {
 		t.Fatal(err)
