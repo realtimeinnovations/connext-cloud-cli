@@ -439,6 +439,14 @@ func TestSetupReportsCloudFailureWithoutWritingArtifact(t *testing.T) {
 	}
 }
 
+func setupCredentialFiles(command string) []string {
+	files := []string{"client.crt", "identity_ca.crt", "permissions_ca.crt", "governance.p7s", "permissions.p7s", "psk.key"}
+	if command == "spy" {
+		files[3], files[4] = "signed_governance.p7s", "signed_permissions.p7s"
+	}
+	return files
+}
+
 func TestSetupRegistersAndReusesRealSecureCredentials(t *testing.T) {
 	for _, tc := range []struct {
 		command        string
@@ -484,14 +492,13 @@ func TestSetupRegistersAndReusesRealSecureCredentials(t *testing.T) {
 			} else {
 				body["secure"] = true
 			}
-			files := []string{"client.crt", "identity_ca.crt", "permissions_ca.crt", "governance.p7s", "permissions.p7s", "psk.key"}
+			files := setupCredentialFiles(command)
 			targetDir := f.runtime.Gateway.RoutingDir()
 			if command == "collector" {
 				targetDir = filepath.Join(f.runtime.Gateway.CollectorDir(), "secure")
 			}
 			if command == "spy" {
 				targetDir = filepath.Join(f.runtime.Spy.AppDir(), "generated", "security")
-				files[3], files[4] = "signed_governance.p7s", "signed_permissions.p7s"
 			}
 			secureFiles := map[string]any{}
 			for _, name := range files {
@@ -675,7 +682,7 @@ printf 'setup-process-ready\n'
 
 // Exercise preflight through real Runtime wiring and HTTP adapters. Rejection
 // must preserve existing credentials and avoid a registration request.
-func TestProjectCredentialPreflightBeforeRegistration(t *testing.T) {
+func TestProjectCredentialPreflightBeforeRegistrationOrReuse(t *testing.T) {
 	for _, command := range []string{"gateway", "collector", "spy"} {
 		t.Run(command, func(t *testing.T) {
 			f := newSetupFixture(t, "")
@@ -694,25 +701,38 @@ func TestProjectCredentialPreflightBeforeRegistration(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(target, "client.key"), 0700); err != nil {
 				t.Fatal(err)
 			}
+			checkRejected := func(wantEntries int) {
+				t.Helper()
+				var err error
+				if command == "spy" {
+					_, err = f.runtime.Spy.EnsureSecureArtifacts(values)
+				} else {
+					_, _, err = f.runtime.Gateway.EnsureSecureArtifacts(values)
+				}
+				if !errors.Is(err, os.ErrInvalid) {
+					t.Fatalf("want unsafe output error, got %v", err)
+				}
+				if len(f.posts()) != 0 {
+					t.Fatal("invalid credential destination registered a client")
+				}
+				if got := setupRead(t, filepath.Join(target, "client.crt")); got != "existing certificate" {
+					t.Fatalf("certificate changed: %q", got)
+				}
+				if entries, err := os.ReadDir(target); err != nil || len(entries) != wantEntries {
+					t.Fatalf("preflight changed outputs: %v, %v", entries, err)
+				}
+			}
 			setupWrite(t, filepath.Join(target, "client.crt"), "existing certificate")
-			var err error
-			if command == "spy" {
-				_, err = f.runtime.Spy.EnsureSecureArtifacts(values)
-			} else {
-				_, _, err = f.runtime.Gateway.EnsureSecureArtifacts(values)
+			checkRejected(2)
+
+			// Once all names exist, the directory named client.key must still block reuse.
+			files := setupCredentialFiles(command)
+			for _, name := range files {
+				if name != "client.crt" {
+					setupWrite(t, filepath.Join(target, name), "fixture "+name)
+				}
 			}
-			if !errors.Is(err, os.ErrInvalid) {
-				t.Fatalf("want unsafe output error, got %v", err)
-			}
-			if len(f.posts()) != 0 {
-				t.Fatal("invalid credential destination registered a client")
-			}
-			if got := setupRead(t, filepath.Join(target, "client.crt")); got != "existing certificate" {
-				t.Fatalf("certificate changed: %q", got)
-			}
-			if entries, err := os.ReadDir(target); err != nil || len(entries) != 2 {
-				t.Fatalf("preflight changed outputs: %v, %v", entries, err)
-			}
+			checkRejected(len(files) + 1)
 		})
 	}
 }

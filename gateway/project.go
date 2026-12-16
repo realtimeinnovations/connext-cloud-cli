@@ -338,15 +338,15 @@ func (app *GatewayApp) EnsureSecureArtifacts(config map[string]any) (bool, bool,
 }
 
 func (app *GatewayApp) ensureSecureCredentials(resourceName string, templateName string, clientID string, targetDir string, label string) error {
+	if err := common.PreflightSecureDirectory(targetDir); err != nil {
+		return err
+	}
 	if common.LocalSecureFilesExist(targetDir) {
 		_, _ = fmt.Fprint(app.Out, RenderInfoMessage(fmt.Sprintf("Reusing local %s credentials", label)))
 		return nil
 	}
 	if app.GenerateCSRFunc == nil || app.APIPost == nil {
 		return fmt.Errorf("secure credential dependencies are not configured")
-	}
-	if err := common.PreflightSecureDirectory(targetDir); err != nil {
-		return err
 	}
 	privateKey, csr, err := app.GenerateCSRFunc(resourceName, templateName, clientID)
 	if err != nil {
