@@ -90,13 +90,19 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 	if err := part.Sync(); err != nil {
 		return "", err
 	}
-	if err := part.Close(); err != nil {
-		return "", err
-	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := verifyInstallerContext(ctx, part.Name(), digest); err != nil {
+		return "", err
+	}
+	// A concurrent installer may already be about to execute the cache path.
+	if platform == "linux" {
+		if err := part.Chmod(0o700); err != nil {
+			return "", err
+		}
+	}
+	if err := part.Close(); err != nil {
 		return "", err
 	}
 	// Never traverse an existing symlink or replace unrelated non-file entries.

@@ -49,6 +49,16 @@ func TestInstallerCacheReuseReplacementAndCancellation(t *testing.T) {
 	if _, err := cachedInstaller(context.Background(), url, digest, client, io.Discard); err != nil || calls != 2 {
 		t.Fatalf("cache repair: calls=%d err=%v", calls, err)
 	}
+	// Another process may already be about to execute this cache path.
+	if platform, _ := Platform(); platform == "linux" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != 0o700 {
+			t.Fatalf("replacement installer mode = %04o, want 0700", got)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := cachedInstaller(ctx, url, digest, client, io.Discard); !errors.Is(err, context.Canceled) {
