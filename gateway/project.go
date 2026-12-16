@@ -398,7 +398,7 @@ func (app *GatewayApp) collectorCommand(executable string, xmlPath string, colle
 	command := []string{
 		executable,
 		"-cfgFile", xmlPath,
-		"-cfgName", collectorTemplate,
+		"-cfgName", templateXMLName(collectorTemplate),
 		"-locationTag", collectorTemplate,
 	}
 	enabled := app.CollectorDiscoverySupportFunc != nil && app.CollectorDiscoverySupportFunc(executable)
@@ -422,10 +422,10 @@ func (app *GatewayApp) StartCollector(config map[string]any, connext ConnextInst
 	}
 	xmlPath := filepath.Join(app.CollectorDir(), collectorTemplate+".xml")
 	command, discoveryEnabled := app.collectorCommand(collectorExe, xmlPath, collectorTemplate)
-	if err := fileoutput.MkdirAll(app.LogsDir(), 0o755); err != nil {
+	if err := fileoutput.MkdirAll(app.LogsDir(), 0o700); err != nil {
 		return nil, err
 	}
-	logFile, err := fileoutput.OpenAppend(app.CollectorLogPath(), 0o644)
+	logFile, err := fileoutput.OpenAppend(app.CollectorLogPath(), 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -540,10 +540,10 @@ func (app *GatewayApp) RunCollectorServiceWithOptions(config map[string]any, con
 	}
 	xmlPath := filepath.Join(app.CollectorDir(), collectorTemplate+".xml")
 	command, discoveryEnabled := app.collectorCommand(collectorExe, xmlPath, collectorTemplate)
-	if err := fileoutput.MkdirAll(app.LogsDir(), 0o755); err != nil {
+	if err := fileoutput.MkdirAll(app.LogsDir(), 0o700); err != nil {
 		return 0, err
 	}
-	logFile, err := fileoutput.OpenAppend(app.CollectorLogPath(), 0o644)
+	logFile, err := fileoutput.OpenAppend(app.CollectorLogPath(), 0o600)
 	if err != nil {
 		return 0, err
 	}
@@ -701,10 +701,10 @@ func (app *GatewayApp) RunRoutingServiceWithOptions(config map[string]any, conne
 	command := []string{
 		RoutingExecutable(connext.Path),
 		"-cfgFile", xmlPath,
-		"-cfgName", routingServiceConfigName(gatewayTemplate),
+		"-cfgName", templateXMLName(gatewayTemplate) + "_gateway",
 		"-verbosity", "LOCAL:WARN",
 	}
-	if err := fileoutput.MkdirAll(app.LogsDir(), 0o755); err != nil {
+	if err := fileoutput.MkdirAll(app.LogsDir(), 0o700); err != nil {
 		return 0, err
 	}
 	liveView := NewRoutingLiveView(config)
@@ -723,7 +723,7 @@ func (app *GatewayApp) RunRoutingServiceWithOptions(config map[string]any, conne
 	}
 	renderer := TerminalRenderer{Out: app.Out}
 	defer func() { _ = renderer.Finish() }()
-	logFile, err := fileoutput.OpenAppend(app.RoutingLogPath(), 0o644)
+	logFile, err := fileoutput.OpenAppend(app.RoutingLogPath(), 0o600)
 	if err != nil {
 		return 0, err
 	}
@@ -924,8 +924,8 @@ done:
 	return 0, nil
 }
 
-func routingServiceConfigName(gatewayTemplate string) string {
-	return strings.ReplaceAll(gatewayTemplate, "-", "_") + "_gateway"
+func templateXMLName(templateName string) string {
+	return strings.ReplaceAll(templateName, "-", "_")
 }
 
 func (app *GatewayApp) routingEnv() []string {

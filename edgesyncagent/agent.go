@@ -604,7 +604,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err := a.MkdirAll(filepath.Dir(a.LogFile), 0o755); err != nil {
 			return fmt.Errorf("creating log directory: %w", err)
 		}
-		lf, err := fileoutput.OpenAppend(a.LogFile, 0o644)
+		lf, err := fileoutput.OpenAppend(a.LogFile, 0o600)
 		if err != nil {
 			return fmt.Errorf("opening log file %s: %w", a.LogFile, err)
 		}
@@ -1230,8 +1230,15 @@ func (a *Agent) fetchAndActivate(p *profile, campaignToken, directNodeURL string
 	// the owner; later participants reuse the owner's files.
 	a.claimDomainOwner(p)
 	owner := a.isDomainOwner(p)
+	// A later enrollment must retry an unfinished first-time PSK installation.
+	releaseUninitializedOwner := func() {
+		if !a.hasDomainState(p) {
+			a.domainOwners.CompareAndDelete(domainOwnerKey(service, domain), p)
+		}
+	}
 	if owner {
 		if err := a.RequestPSKFunc(url, cert, key, ca, "", domainOut); err != nil {
+			releaseUninitializedOwner()
 			return fmt.Errorf("psk: %w", err)
 		}
 		if p.mode() == "full" {
@@ -1248,7 +1255,10 @@ func (a *Agent) fetchAndActivate(p *profile, campaignToken, directNodeURL string
 	// p.notAfter[ArtifactPSKRotate], p.notAfter[ArtifactPSKCleanup],
 	// p.pskBNotAfter, and p.pskBaseTTL.
 	if owner {
-		a.initializePSKFiles(p, domainDir, enrolledAt)
+		if err := a.initializePSKFiles(p, domainDir, enrolledAt); err != nil {
+			releaseUninitializedOwner()
+			return fmt.Errorf("initializing PSK files: %w", err)
+		}
 	}
 	p.mu.Lock()
 	if !notAfterIdentity.IsZero() {

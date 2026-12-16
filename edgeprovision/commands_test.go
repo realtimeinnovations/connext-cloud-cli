@@ -9,13 +9,17 @@ package edgeprovision
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/httputil"
 )
 
 // fakeDoer mocks the http.Client used by edgeprovision.Client.  Tests record
@@ -170,19 +174,37 @@ func TestRequestPermissions(t *testing.T) {
 }
 
 func TestRequestPSK(t *testing.T) {
-	doer := &fakeDoer{responses: map[string]*http.Response{
-		"POST /psk": newJSONResponse(http.StatusOK, map[string]any{
-			"pskA": map[string]any{"passphrase": "1:abc", "passphraseId": 1},
-			"pskB": map[string]any{"passphrase": "2:def", "passphraseId": 2},
-		}),
-	}}
+	want := map[string]any{
+		"pskA": map[string]any{"passphrase": "1:abc", "passphraseId": 1.0},
+		"pskB": map[string]any{"passphrase": "2:def", "passphraseId": 2.0},
+	}
+	doer := &fakeDoer{responses: map[string]*http.Response{"POST /psk": newJSONResponse(http.StatusOK, want)}}
 	var out bytes.Buffer
 	runner := newRunnerWithDoer(&out, doer)
 	if err := runner.RequestPSK("https://x:8443", "cert", "key", "ca", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "pskA") || !strings.Contains(out.String(), "pskB") {
-		t.Fatalf("unexpected output: %s", out.String())
+	var got map[string]any
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("PSK stdout = %s, error=%v; want %v", out.Bytes(), err, want)
+	}
+}
+
+func TestRequestPSKErrorOmitsServerText(t *testing.T) {
+	const passphrase = "error-test-passphrase"
+	resp := newJSONResponse(http.StatusForbidden, map[string]string{"error": passphrase})
+	resp.Status = "403 " + passphrase
+	doer := &fakeDoer{responses: map[string]*http.Response{"POST /psk": resp}}
+	var out bytes.Buffer
+	runner := newRunnerWithDoer(&out, doer)
+	runner.Debug = true
+	err := runner.RequestPSK("https://x:8443", "cert", "key", "ca", "", t.TempDir())
+	var statusErr *httputil.StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusForbidden {
+		t.Fatal("expected a typed HTTP 403 error")
+	}
+	if strings.Contains(out.String(), passphrase) || strings.Contains(err.Error(), passphrase) {
+		t.Error("PSK error diagnostics contain server text")
 	}
 }
 
@@ -286,6 +308,7 @@ func TestRenewDeviceCertHTTPError(t *testing.T) {
 // Artifact responses are external fixtures; all output paths and writes use the
 // production filesystem code, including missing parent directories.
 func TestArtifactFiles(t *testing.T) {
+	const primaryPSK, extraPSK = "0:aaaa", "1:bbbb"
 	lease := map[string]any{"notBefore": "2026-01-01T00:00:00Z", "notAfter": "2026-07-01T00:00:00Z"}
 	leaseResponse := map[string]any{"lease": lease, "serverTimeUtc": "2026-05-16T00:00:00Z"}
 	pskLease := map[string]any{"pskA": map[string]any{"lease": lease}, "pskB": map[string]any{"lease": lease}, "serverTimeUtc": "2026-05-16T00:00:00Z"}
@@ -309,8 +332,8 @@ func TestArtifactFiles(t *testing.T) {
 		{name: "permissions with lease", request: "POST /permissions", filename: "permissions.p7s", response: map[string]any{"permissionsDocSmime": "PERMISSIONS", "lease": lease, "serverTimeUtc": "2026-05-16T00:00:00Z"}, files: map[string]string{"permissions.p7s": "PERMISSIONS"}, leaseFile: "permissions.lease.json", lease: leaseResponse, run: func(r *Runner, output, _ string) error {
 			return r.RequestPermissions("https://device.test", "cert", "key", "ca", "", output)
 		}},
-		{name: "PSK", request: "POST /psk", filename: "psk.json", response: map[string]any{"pskA": map[string]any{"passphrase": "0:aaaa", "passphraseId": 0, "lease": lease}, "pskB": map[string]any{"passphrase": "1:bbbb", "passphraseId": 1, "lease": lease}, "serverTimeUtc": "2026-05-16T00:00:00Z"}, files: map[string]string{"psk_secret.key": "0:aaaa", "psk_secret_extra.key": "0:aaaa\n1:bbbb"}, leaseFile: "psk_secret.lease.json", lease: pskLease, run: func(r *Runner, output, _ string) error {
-			return r.RequestPSK("https://device.test", "cert", "key", "ca", "", output)
+		{name: "PSK", request: "POST /base/psk", filename: "psk.json", response: map[string]any{"pskA": map[string]any{"passphrase": primaryPSK, "passphraseId": 0, "lease": lease}, "pskB": map[string]any{"passphrase": extraPSK, "passphraseId": 1, "lease": lease}, "serverTimeUtc": "2026-05-16T00:00:00Z"}, files: map[string]string{"psk_secret.key": primaryPSK, "psk_secret_extra.key": primaryPSK + "\n" + extraPSK}, leaseFile: "psk_secret.lease.json", lease: pskLease, run: func(r *Runner, output, _ string) error {
+			return r.RequestPSK("https://debug-user:debug-password@device.test/base", "cert", "key", "ca", "", output)
 		}},
 		{name: "CRL", request: "GET /crl", filename: "crl.pem", text: "-----BEGIN X509 CRL-----\ntest\n-----END X509 CRL-----", files: map[string]string{"crl.pem": "-----BEGIN X509 CRL-----\ntest\n-----END X509 CRL-----"}, run: func(r *Runner, output, _ string) error {
 			return r.GetCRL("https://device.test", "cert", "key", "ca", "", output)
@@ -347,8 +370,24 @@ func TestArtifactFiles(t *testing.T) {
 				doer := &fakeDoer{responses: map[string]*http.Response{tc.request: response}}
 				var out bytes.Buffer
 				runner := newRunnerWithDoer(&out, doer)
+				checkPSK := tc.name == "PSK" && layout == "existing directory"
+				runner.Debug = checkPSK
 				if err := tc.run(runner, output, csr); err != nil {
 					t.Fatal(err)
+				}
+				if checkPSK {
+					var diagnostics []string
+					for _, line := range strings.Split(out.String(), "\n") {
+						if strings.HasPrefix(line, "DEBUG ") {
+							diagnostics = append(diagnostics, line)
+						}
+					}
+					if !reflect.DeepEqual(diagnostics, []string{"DEBUG request: POST /psk", "DEBUG response: 200 OK"}) {
+						t.Errorf("unexpected PSK debug lines: %q", diagnostics)
+					}
+					if strings.Contains(out.String(), primaryPSK) || strings.Contains(out.String(), extraPSK) {
+						t.Error("PSK file output contains a passphrase")
+					}
 				}
 				wantCount := len(tc.files)
 				if tc.leaseFile != "" {
@@ -366,6 +405,15 @@ func TestArtifactFiles(t *testing.T) {
 					data, err := os.ReadFile(path)
 					if err != nil || string(data) != want {
 						t.Fatalf("%s = %q, error=%v; want %q", path, data, err, want)
+					}
+					if checkPSK && runtime.GOOS != "windows" {
+						info, err := os.Stat(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if mode := info.Mode().Perm(); mode != 0o600 {
+							t.Errorf("%s mode = %o, want 0600", name, mode)
+						}
 					}
 					if !strings.Contains(out.String(), path) {
 						t.Errorf("saved path missing from output: %s", path)

@@ -490,14 +490,14 @@ func (app *App) RunWithOptions(config map[string]any, connext ConnextInstall, da
 		"-qosFile", xmlPath,
 		"-qosProfile", qosProfile,
 	}
-	if err := fileoutput.MkdirAll(app.LogsDir(), 0o755); err != nil {
+	if err := fileoutput.MkdirAll(app.LogsDir(), 0o700); err != nil {
 		return 0, err
 	}
 	liveView := NewLiveView(config)
 	liveView.DatabusSecure = databusSecure
 	renderer := TerminalRenderer{Out: app.Out}
 	defer func() { _ = renderer.Finish() }()
-	logFile, err := fileoutput.OpenAppend(app.SpyLogPath(), 0o644)
+	logFile, err := fileoutput.OpenAppend(app.SpyLogPath(), 0o600)
 	if err != nil {
 		return 0, err
 	}

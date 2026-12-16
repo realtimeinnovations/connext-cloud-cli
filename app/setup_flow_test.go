@@ -660,6 +660,15 @@ printf 'setup-process-ready\n'
 			if log := setupRead(t, logPath); !strings.Contains(log, "setup-process-ready") {
 				t.Fatalf("process output missing from log: %s", log)
 			}
+			for path, want := range map[string]os.FileMode{filepath.Dir(logPath): 0o700, logPath: 0o600} {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Mode().Perm(); got != want {
+					t.Errorf("%s permissions = %o, want %o", path, got, want)
+				}
+			}
 		})
 	}
 }

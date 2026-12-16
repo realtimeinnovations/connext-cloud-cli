@@ -39,7 +39,7 @@ type Client struct {
 	// the Provisioning Service CA.
 	HTTPClient Doer
 	// DebugOut, when non-nil, receives verbose request/response logging for
-	// every HTTP call.  Sensitive fields (keys, passphrases) are not redacted.
+	// every HTTP call. PSK requests log only the method, path, and status.
 	DebugOut io.Writer
 }
 
@@ -154,8 +154,12 @@ func (client *Client) request(method string, path string, payload any) (*http.Re
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if client.DebugOut != nil {
-		_, _ = fmt.Fprintf(client.DebugOut, "DEBUG request: %s %s\n", method, client.BaseURL+path)
-		if bodyBytes != nil {
+		destination := client.BaseURL + path
+		if path == pskPath {
+			destination = pskPath
+		}
+		_, _ = fmt.Fprintf(client.DebugOut, "DEBUG request: %s %s\n", method, destination)
+		if bodyBytes != nil && path != pskPath {
 			_, _ = fmt.Fprintf(client.DebugOut, "DEBUG request body: %s\n", string(bodyBytes))
 		}
 	}
@@ -164,6 +168,11 @@ func (client *Client) request(method string, path string, payload any) (*http.Re
 		return nil, err
 	}
 	if client.DebugOut != nil {
+		// The PSK response contains passphrases. Leave its body for the caller.
+		if path == pskPath {
+			_, _ = fmt.Fprintf(client.DebugOut, "DEBUG response: %d %s\n", resp.StatusCode, http.StatusText(resp.StatusCode))
+			return resp, nil
+		}
 		respBody, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		_, _ = fmt.Fprintf(client.DebugOut, "DEBUG response: %d %s\n", resp.StatusCode, resp.Status)

@@ -1589,6 +1589,10 @@ func TestPSKRotate_AdvancesWindowToSB(t *testing.T) {
 		}
 	}
 
+	if err := os.Chmod(filepath.Join(outDir, "psk_secret.key"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	baseTTL := 100 * time.Second
 	pskBNotBefore := now // sB starts exactly as sA expires
 	pskBNotAfter := now.Add(baseTTL)
@@ -1616,8 +1620,13 @@ func TestPSKRotate_AdvancesWindowToSB(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
-			t.Errorf("%s permissions = %o, want 644", name, info.Mode().Perm())
+		// Rotation preserves the existing primary and creates a private overlap key.
+		wantMode := os.FileMode(0o600)
+		if name == "psk_secret.key" {
+			wantMode = 0o644
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != wantMode {
+			t.Errorf("%s permissions = %o, want %o", name, info.Mode().Perm(), wantMode)
 		}
 	}
 

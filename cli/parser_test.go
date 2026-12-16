@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -867,6 +868,8 @@ func TestAgentDefaultLogUsesSelectedProjectBase(t *testing.T) {
 				}
 			} else if err != nil || !info.Mode().IsRegular() {
 				t.Fatalf("default log missing: %v", err)
+			} else if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+				t.Errorf("default log permissions = %o, want 600", info.Mode().Perm())
 			}
 		})
 	}
