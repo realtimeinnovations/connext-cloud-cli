@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -105,7 +106,7 @@ func TestSaveAccessTokenCreatesRticloudDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	if mode := info.Mode().Perm(); runtime.GOOS != "windows" && mode != 0o600 {
 		t.Fatalf("credentials mode = %#o, want 0o600", mode)
 	}
 }
@@ -121,8 +122,9 @@ func TestGetAccessTokenFromHomeFileReturnsReadError(t *testing.T) {
 	if token != "" {
 		t.Fatalf("GetAccessTokenFromHomeFile() token = %q, want empty", token)
 	}
-	if !strings.Contains(err.Error(), "is a directory") {
-		t.Fatalf("expected directory read error, got %v", err)
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != manager.TokenPath {
+		t.Fatalf("expected read failure for credential directory, got %v", err)
 	}
 }
 
@@ -147,8 +149,9 @@ func TestGetAccessTokenForCLIReturnsHomeFileErrorBeforeAPIKeyAuth(t *testing.T) 
 	if token != "" {
 		t.Fatalf("GetAccessTokenForCLI() token = %q, want empty", token)
 	}
-	if !strings.Contains(err.Error(), "is a directory") {
-		t.Fatalf("expected directory read error, got %v", err)
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Op != "read" || pathErr.Path != manager.TokenPath {
+		t.Fatalf("expected read failure for credential directory, got %v", err)
 	}
 	if errors.Is(err, apiKeyErr) {
 		t.Fatalf("expected home file error before API key auth, got %v", err)
@@ -977,20 +980,31 @@ func TestDefaultCredentialsMigrationAndLogout(t *testing.T) {
 	}
 }
 
-func TestLogoutMigratesBeforeRemovingCredentials(t *testing.T) {
-	home := t.TempDir()
+func TestLogoutClearsLegacyCredentialsThroughLinkedHome(t *testing.T) {
+	realHome := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(realHome, home); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
-	legacy := filepath.Join(home, ".rticloud")
-	if err := os.MkdirAll(legacy, 0o700); err != nil {
+	t.Setenv("LOCALAPPDATA", filepath.Join(realHome, "AppData", "Local"))
+	legacy := filepath.Join(realHome, ".rticloud", "credentials.json")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(legacy, "credentials.json"), []byte("{}"), 0o600); err != nil {
+	if err := os.WriteFile(legacy, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := New(stubConfigProvider{}, "").Logout(); err != nil {
+	manager := New(stubConfigProvider{}, "")
+	if err := manager.Logout(); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy credentials still present: %v", err)
+	}
+	if err := manager.Logout(); err != nil {
+		t.Fatalf("logout without legacy credentials: %v", err)
 	}
 	if token, err := New(stubConfigProvider{}, "").GetAccessTokenFromHomeFile(); err != nil || token != "" {
 		t.Fatal("legacy token restored after logout")

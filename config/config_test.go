@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -449,7 +450,7 @@ func TestWriteConfigUsesUserOnlyPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
+	if got := info.Mode().Perm(); runtime.GOOS != "windows" && got != 0o600 {
 		t.Fatalf("config mode = %#o, want %#o", got, 0o600)
 	}
 }
@@ -574,11 +575,14 @@ func TestConfigureRegionPreservesWriteFailure(t *testing.T) {
 	useTestRegionURL(t, "us-east-2", server.URL+"/api/v1")
 	for _, custom := range []bool{false, true} {
 		blocker := filepath.Join(t.TempDir(), "file")
+		manager := New(filepath.Join(blocker, "config.json"))
+		// Load the configuration first so the failure happens during the write.
+		if _, err := manager.GetConfig(); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(blocker, []byte("block"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		manager := New(filepath.Join(blocker, "config.json"))
-		manager.cache = map[string]string{}
 		manager.HTTPClient = server.Client()
 		region, input := "us-east-2", ""
 		if custom {
