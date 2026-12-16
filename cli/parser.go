@@ -100,6 +100,7 @@ func newRootCommand(runtime *app.Runtime) *cobra.Command {
 		groupCommand(newLoginCommand(runtime), "Setup"),
 		groupCommand(newLogoutCommand(runtime), "Setup"),
 		groupCommand(newPrintAccessTokenCommand(runtime), "Setup"),
+		groupCommand(newRuntimeCommand(runtime), "Setup"),
 		groupCommand(newUpdateCommand(runtime), "Setup"),
 		groupCommand(newDatabusCommand(runtime), "Manage Connext Cloud"),
 		groupCommand(newObservabilityCommand(runtime), "Manage Connext Cloud"),
@@ -130,7 +131,7 @@ func shouldSkipUpdateNotification(argv []string) bool {
 			return true
 		}
 	}
-	if argv[0] == "doctor" || argv[0] == "update" || argv[0] == "completion" || argv[0] == "help" {
+	if argv[0] == "doctor" || argv[0] == "update" || argv[0] == "runtime" || argv[0] == "completion" || argv[0] == "help" {
 		return true
 	}
 	return false
@@ -484,6 +485,35 @@ func newUpdateCommand(runtime *app.Runtime) *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&checkOnly, "check", false, "Check whether an update is available without installing it")
 	cmd.Flags().BoolVar(&force, "force", false, "Install the latest release even if versions match")
+	return cmd
+}
+
+func newRuntimeCommand(runtime *app.Runtime) *cobra.Command {
+	cmd := parentCommand("runtime", "Manage the Connext runtime used by Gateway and Spy")
+	cmd.Use = "runtime [command]"
+
+	updateCmd := &cobra.Command{
+		Use:   "update",
+		Short: "Install or select the recommended Connext runtime",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runtime.RunRuntimeUpdate(cmd.Context(), cmd.OutOrStdout())
+		},
+	}
+	uninstallCmd := &cobra.Command{
+		Use:   "uninstall <version>",
+		Short: "Release rticloud's ownership of a Connext runtime",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+				return argumentError("expected exactly one runtime version argument, for example: rticloud runtime uninstall 7.7.0.1")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runtime.RunRuntimeUninstall(args[0], cmd.OutOrStdout())
+		},
+	}
+	cmd.AddCommand(updateCmd, uninstallCmd)
 	return cmd
 }
 

@@ -194,7 +194,10 @@ func managedLicenseRuntime(t *testing.T) (*Runtime, internalconnext.Install, str
 	if err := os.MkdirAll(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	return &Runtime{Out: io.Discard}, internalconnext.Install{Path: path, Version: "7.7.0.1"}, filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat")
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), internalconnext.InstallationOwnershipFile), []byte(`{"schemaVersion":1,"state":"ready","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return &Runtime{Out: io.Discard}, internalconnext.Install{Path: path, Version: "7.7.0.2"}, filepath.Join(home, ".rti", "rticloud", "licenses", "rti_license.dat")
 }
 
 // licensePrompts uses each application's real adapters, including the shared

@@ -9,7 +9,6 @@ package connext
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +51,7 @@ func TestLicenseReuseRechecksMetadataWithoutRewriting(t *testing.T) {
 			root := managedTestEnvironment(t)
 			install := Install{Path: t.TempDir()}
 			if managed {
-				install = Install{Path: writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion), Version: installerVersion}
+				install = Install{Path: writeSharedFixture(t, root, installerVersion), Version: installerVersion}
 			}
 			target := LicenseFilePath(install)
 			if managed {

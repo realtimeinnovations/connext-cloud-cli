@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,17 +22,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/realtimeinnovations/connext-cloud-cli/common"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/tui"
 )
 
-const installationPendingFile = ".rticloud-installing"
-
 var (
 	runInstallerCommand = executeInstallerCommand
-	exactVersionRE      = regexp.MustCompile(`^\d+\.\d+\.\d+(?:\.\d+)?$`)
+	hostVersionRE       = regexp.MustCompile(`^(\d+\.\d+\.\d+(?:\.\d+)?)(?:_[A-Za-z0-9._-]+)?$`)
 )
+
+func normalizeHostVersion(raw string) (string, bool) {
+	match := hostVersionRE.FindStringSubmatch(strings.TrimSpace(raw))
+	if len(match) != 2 {
+		return "", false
+	}
+	return match[1], true
+}
 
 // Use Studio's Node platform names so both products use the same layout.
 func platformDirectory() string {
@@ -45,7 +53,7 @@ func platformDirectory() string {
 	return platform + "_" + arch
 }
 
-func managedRoot() (string, error) {
+func rtiRoot() (string, error) {
 	home, err := UserHomeDir()
 	if err != nil {
 		return "", err
@@ -54,7 +62,27 @@ func managedRoot() (string, error) {
 		return "", fmt.Errorf("cannot determine user home directory")
 	}
 	platform, _ := Platform()
-	return filepath.Join(rtipaths.Root(home, platform, os.Getenv("LOCALAPPDATA")), "rticloud", "installations"), nil
+	return rtipaths.Root(home, platform, os.Getenv("LOCALAPPDATA")), nil
+}
+
+// managedRoot returns the shared RTI installations root (~/.rti/installations
+// on Unix, %LOCALAPPDATA%\.rti\installations on Windows).
+func managedRoot() (string, error) {
+	rti, err := rtiRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(rti, "installations"), nil
+}
+
+// cliRoot returns the CLI-private state root (~/.rti/rticloud on Unix,
+// %LOCALAPPDATA%\.rti\rticloud on Windows).
+func cliRoot() (string, error) {
+	rti, err := rtiRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(rti, "rticloud"), nil
 }
 
 type installHost struct {
@@ -80,11 +108,6 @@ func safeManagedPath(root, target string) error {
 }
 
 func validateManagedMetadata(directory, version string) (Install, error) {
-	for _, marker := range []string{filepath.Join(filepath.Dir(directory), installationPendingFile), installationLicenseRecoveryPath(directory)} {
-		if _, err := os.Lstat(marker); !os.IsNotExist(err) {
-			return Install{}, fmt.Errorf("Connext installation is incomplete at %s", directory)
-		}
-	}
 	metadata := filepath.Join(directory, "rti_versions.xml")
 	if err := safeManagedPath(directory, metadata); err != nil {
 		return Install{}, err
@@ -100,11 +123,15 @@ func validateManagedMetadata(directory, version string) (Install, error) {
 	if err != nil {
 		return Install{}, err
 	}
-	base := strings.Join(strings.Split(version, ".")[:3], ".")
-	if host.Version != version || host.Directory != "rti_connext_dds-"+base || filepath.Base(directory) != host.Directory {
-		return Install{}, fmt.Errorf("invalid Connext metadata at %s: expected version %s", directory, version)
+	base, err := deriveBaseVersion(version)
+	if err != nil {
+		return Install{}, err
 	}
-	return Install{Path: directory, Version: host.Version, Reason: "rticloud-managed installation"}, nil
+	hostVersion, ok := normalizeHostVersion(host.Version)
+	if !ok || hostVersion != version || host.Directory != "rti_connext_dds-"+base || filepath.Base(directory) != host.Directory {
+		return Install{}, fmt.Errorf("invalid Connext metadata at %s: expected version %s (found %q)", directory, version, host.Version)
+	}
+	return Install{Path: directory, Version: hostVersion, Reason: "shared Connext runtime"}, nil
 }
 
 func validateManaged(directory, version string, options DiscoveryOptions) (Install, error) {
@@ -115,12 +142,12 @@ func validateManaged(directory, version string, options DiscoveryOptions) (Insta
 	if err != nil {
 		return Install{}, err
 	}
-	for _, tool := range []string{"rtiddsspy", "rtiroutingservice", "rticollectorservicelite"} {
+	for _, tool := range managedRequiredTools {
 		if err := ValidateManagedTool(install, tool, options.MinVersion); err != nil {
 			return Install{}, err
 		}
 	}
-	install.Reason = "rticloud-managed installation"
+	install.Reason = "shared Connext runtime"
 	return install, nil
 }
 
@@ -138,21 +165,94 @@ func verifyInstallerContext(ctx context.Context, file, digest string) error {
 	if _, err := io.Copy(hash, contextReader{ctx: ctx, reader: input}); err != nil {
 		return err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != digest {
+	if hex.EncodeToString(hash.Sum(nil)) != strings.ToLower(digest) {
 		return fmt.Errorf("Connext installer SHA-256 verification failed")
 	}
 	return nil
 }
 
-func installManaged(options DiscoveryOptions) (Install, error) {
-	artifact, err := bundledInstaller(Platform())
+func installPromptMessage(artifact installerArtifact, directory string) string {
+	return fmt.Sprintf(
+		"%s\nDownload size  %s\n\nrticloud will install Connext runtime %s into the shared RTI installation folder.\nThese do not modify your own Connext installation.\n\nInstallation folder:\n  %s\n\nChoosing ‘Accept license and install’ accepts the RTI License Agreement\non behalf of all users of the installed software.\n  https://www.rti.com/downloads/license-agreement.html\n\n%s\n\nContinue with installation?",
+		tui.StyleStrong("Install Connext runtime "+artifact.version),
+		formatSizeMiB(artifact.sizeBytes),
+		artifact.version,
+		directory,
+		tui.Dim(alternativeInstallationHint()),
+	)
+}
+
+func selectOrInstallManaged(options DiscoveryOptions) (Install, error) {
+	options = normalizeOptions(options)
+	out := options.Output
+	if out == nil {
+		out = os.Stdout
+	}
+	root, err := managedRoot()
 	if err != nil {
 		return Install{}, err
 	}
-	return installManagedArtifact(options, artifact)
+	status, err := InspectSharedRuntime(options.MinVersion)
+	if err != nil {
+		return Install{}, err
+	}
+	if status.Selected != nil {
+		if status.SelectedOwned {
+			return *status.Selected, nil
+		}
+		// Unowned ready build found: adopt it under the shared root lock.
+		for _, candidate := range status.Candidates {
+			if candidate.Paths.Directory == status.Selected.Path {
+				var adopted Install
+				lockErr := withInstallationLock(root, func() error {
+					rechecked := inspectSharedCandidate(root, candidate.Artifact)
+					if rechecked.State != CandidateReady {
+						return fmt.Errorf("shared Connext runtime %s is no longer ready", candidate.Artifact.version)
+					}
+					if err := adoptSharedInstallation(candidate.Paths, CLIConsumerID); err != nil {
+						return err
+					}
+					adopted = rechecked.Install
+					return nil
+				})
+				if lockErr != nil {
+					return Install{}, lockErr
+				}
+				return adopted, nil
+			}
+		}
+	}
+
+	pinned, err := bundledInstaller(Platform())
+	if err != nil {
+		return Install{}, err
+	}
+
+	requiredUpdate := status.UpdateKind == RuntimeUpdateRequired
+	if CompareVersion(pinned.version, options.MinVersion) < 0 {
+		return Install{}, &RequiredUpdateError{MinVersion: options.MinVersion, FoundVersion: status.FoundIncompatible}
+	}
+	if requiredUpdate {
+		if options.Confirmations == nil {
+			return Install{}, &RequiredUpdateError{MinVersion: options.MinVersion, FoundVersion: status.FoundIncompatible}
+		}
+		fmt.Fprintln(out, RequiredUpdateHeadline(options.MinVersion, status.FoundIncompatible))
+	}
+
+	install, _, err := installSharedArtifact(options, pinned, installFlowLaunch, status.FoundIncompatible)
+	return install, err
 }
 
-func installManagedArtifact(options DiscoveryOptions, artifact installerArtifact) (result Install, resultErr error) {
+type installFlowMode uint8
+
+const (
+	installFlowLaunch installFlowMode = iota
+	installFlowUpdate
+)
+
+// installSharedArtifact downloads (outside the root lock), validates, and
+// installs the exact pinned artifact into the shared runtime store.
+func installSharedArtifact(options DiscoveryOptions, artifact installerArtifact, mode installFlowMode, priorVersion string) (Install, bool, error) {
 	options = normalizeOptions(options)
 	parent := options.Context
 	if parent == nil {
@@ -165,142 +265,482 @@ func installManagedArtifact(options DiscoveryOptions, artifact installerArtifact
 		out = os.Stdout
 	}
 	if CompareVersion(artifact.version, options.MinVersion) < 0 {
-		return Install{}, fmt.Errorf("bundled Connext %s does not meet required version %s", artifact.version, options.MinVersion)
+		return Install{}, false, &RequiredUpdateError{MinVersion: options.MinVersion, FoundVersion: priorVersion}
 	}
 	root, err := managedRoot()
 	if err != nil {
-		return Install{}, err
+		return Install{}, false, err
 	}
-	rti := filepath.Dir(filepath.Dir(root))
-	directory := artifact.installationPath(root)
-	prefix := filepath.Dir(directory)
-	if err := safeManagedPath(rti, directory); err != nil {
-		return Install{}, err
-	}
-	// Healthy installations need no mutation or exclusive installer lock.
-	// Pending and recovery markers keep interrupted repairs on the locked path.
-	if install, err := validateManaged(directory, artifact.version, options); err == nil {
-		return install, nil
-	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return Install{}, err
-	}
-	lockPath := filepath.Join(root, ".installer-"+artifact.version+"-"+artifact.platform+".lock")
-	if err := safeManagedPath(rti, lockPath); err != nil {
-		return Install{}, err
-	}
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	rti, err := rtiRoot()
 	if err != nil {
-		return Install{}, err
+		return Install{}, false, err
 	}
-	if err := lockInstallerFile(lock); err != nil {
-		lock.Close()
-		return Install{}, fmt.Errorf("another Connext setup is running: %w", err)
-	}
-	defer lock.Close() // OS releases this lock on cancellation or process exit too.
-	if err := restoreInstallationLicense(directory); err != nil {
-		return Install{}, fmt.Errorf("recovering installation license: %w", err)
-	}
-	if install, err := validateManaged(directory, artifact.version, options); err == nil {
-		return install, nil
-	}
-	message := fmt.Sprintf("%s\nrticloud will install the Connext Professional %s components it needs to operate.\nThese do not modify your own Connext installation.\n\nInstallation folder:\n  %s\n\nChoosing ‘Accept license and install’ accepts the RTI License Agreement\non behalf of all users of the installed software.\n  https://www.rti.com/downloads/license-agreement.html\n\n%s\n\nContinue with installation?", tui.StyleStrong("Install required Connext components"), artifact.version, directory, tui.Dim(alternativeInstallationHint()))
-	if options.Confirmations == nil {
-		return Install{}, fmt.Errorf("%s\n\nRun interactively to confirm the download and license acceptance.", tui.StripANSIEscapes(message))
-	}
-	answer, err := options.Confirmations.Confirm(Confirmation{Message: message, DeclineLabel: CancelManagedDownloadLabel, AcceptLabel: AcceptManagedDownloadLabel})
-	if err != nil {
-		return Install{}, err
-	}
-	if !answer {
-		return Install{}, fmt.Errorf("Connext installation cancelled.\n\n%s", alternativeInstallationHint())
-	}
-	installer, err := cachedInstaller(ctx, artifact.url, artifact.sha256, options.HTTPClient, out)
-	if err != nil {
-		return Install{}, err
-	}
-	logs := filepath.Join(filepath.Dir(root), "logs")
-	if err := safeManagedPath(rti, logs); err != nil {
-		return Install{}, err
-	}
-	if err := os.MkdirAll(logs, 0o755); err != nil {
-		return Install{}, err
-	}
-	log, err := os.CreateTemp(logs, "connext-install-"+time.Now().UTC().Format("20060102T150405Z")+"-*.log")
-	if err != nil {
-		return Install{}, err
-	}
-	defer log.Close()
-	fmt.Fprintf(log, "Connext setup started: %s\nPlatform: %s\nInstaller: %s\nDestination: %s\n", time.Now().UTC().Format(time.RFC3339), artifact.platform, installer, directory)
-	if err := ctx.Err(); err != nil {
-		return Install{}, err
-	}
-	// Repair only the exact current managed destination, never the whole prefix.
-	if err := safeManagedPath(rti, directory); err != nil {
-		return Install{}, err
-	}
-	if info, err := os.Lstat(directory); err == nil {
-		if !info.IsDir() {
-			return Install{}, fmt.Errorf("managed installation is not a directory: %s", directory)
-		}
-		// Save outside the replaced tree, without importing into the license store.
-		// The next repair can recover this copy if the process exits abruptly.
-		if contents, err := installationLicenseForRepair(directory); err == nil {
-			if err := writeVerifiedLicense(installationLicenseRecoveryPath(directory), contents); err != nil {
-				return Install{}, fmt.Errorf("preserving installation license: %w", err)
-			}
-			defer func() {
-				if err := restoreInstallationLicense(directory); err != nil {
-					result = Install{}
-					resultErr = errors.Join(resultErr, fmt.Errorf("restoring installation license: %w", err))
-				}
-			}()
-		} else if !os.IsNotExist(err) {
-			return Install{}, fmt.Errorf("preserving installation license: %w", err)
-		}
-		if err := os.RemoveAll(directory); err != nil {
-			return Install{}, err
-		}
-	} else if !os.IsNotExist(err) {
-		return Install{}, err
+	paths := artifact.sharedPaths(root)
+	if err := safeManagedPath(rti, paths.Directory); err != nil {
+		return Install{}, false, err
 	}
 
-	if err := safeManagedPath(rti, prefix); err != nil {
-		return Install{}, err
+	// Check for a ready build before prompting or downloading.
+	if candidate := inspectSharedCandidate(root, artifact); candidate.State == CandidateReady {
+		if candidate.OwnedByCLI {
+			return candidate.Install, true, nil
+		}
+		var adopted Install
+		err := withInstallationLock(root, func() error {
+			rechecked := inspectSharedCandidate(root, artifact)
+			if rechecked.State != CandidateReady {
+				return fmt.Errorf("shared Connext runtime %s is no longer ready", artifact.version)
+			}
+			if err := adoptSharedInstallation(paths, CLIConsumerID); err != nil {
+				return err
+			}
+			adopted = rechecked.Install
+			return nil
+		})
+		if err != nil {
+			return Install{}, false, err
+		}
+		return adopted, true, nil
 	}
-	if err := os.MkdirAll(prefix, 0o755); err != nil {
-		return Install{}, err
+
+	// Fail fast before prompting/downloading if the prefix cannot be repaired.
+	if err := preflightSharedPrefix(paths, CLIConsumerID); err != nil {
+		return Install{}, false, err
 	}
-	pending := filepath.Join(prefix, installationPendingFile)
-	if err := safeManagedPath(rti, pending); err != nil {
-		return Install{}, err
-	}
-	if err := os.WriteFile(pending, nil, 0o600); err != nil {
-		return Install{}, err
-	}
-	fmt.Fprintf(out, "Installing Connext Professional into %s\nInstallation log: %s\n", prefix, log.Name())
-	if err := runManagedInstallerContext(ctx, installer, prefix, log, out); err != nil {
-		return Install{}, fmt.Errorf("Connext installation failed (see %s): %w", log.Name(), err)
-	}
-	if err := safeManagedPath(rti, filepath.Join(directory, "bin", options.ExecutableName)); err != nil {
-		return Install{}, err
-	}
-	if err := restoreInstallationLicense(directory); err != nil {
-		return Install{}, fmt.Errorf("restoring installation license: %w", err)
-	}
-	if err := os.Remove(pending); err != nil {
-		return Install{}, err
-	}
-	install, err := validateManaged(directory, artifact.version, options)
+	needsUseLock, err := prefixNeedsExclusiveUseLock(paths)
 	if err != nil {
-		_ = os.WriteFile(pending, nil, 0o600)
-		return Install{}, fmt.Errorf("Connext installation validation failed (see %s): %w", log.Name(), err)
+		return Install{}, false, err
 	}
-	for _, warning := range pruneManagedInstallation(directory, options) {
-		fmt.Fprintf(log, "WARNING: %v\n", warning)
+	if needsUseLock {
+		probeLock, lockErr := TryAcquireRuntimeUseExclusive()
+		if errors.Is(lockErr, ErrRuntimeInUse) {
+			return Install{}, false, common.UserError{Message: lockErr.Error()}
+		}
+		if lockErr != nil {
+			return Install{}, false, lockErr
+		}
+		_ = probeLock.Release()
 	}
-	// No old-version cleanup without authoritative requirements for all products.
-	return install, nil
+
+	message := installPromptMessage(artifact, paths.Directory)
+	if options.Confirmations == nil {
+		if mode == installFlowUpdate {
+			return Install{}, false, common.UserError{Message: fmt.Sprintf("Installing Connext runtime %s requires confirmation. Run rticloud runtime update in an interactive terminal.", artifact.version)}
+		}
+		return Install{}, false, fmt.Errorf("%s\n\nRun interactively to confirm the download and license acceptance.", tui.StripANSIEscapes(message))
+	}
+	answer, err := options.Confirmations.Confirm(Confirmation{
+		Message:      message,
+		DeclineLabel: CancelManagedDownloadLabel,
+		AcceptLabel:  AcceptManagedDownloadLabel,
+	})
+	if err != nil {
+		return Install{}, false, err
+	}
+	if !answer {
+		if mode == installFlowUpdate {
+			return Install{}, false, common.UserError{Message: "Connext runtime update cancelled."}
+		}
+		return Install{}, false, fmt.Errorf("Connext installation cancelled.\n\n%s", alternativeInstallationHint())
+	}
+
+	// Download and verify outside the shared root lock.
+	installer, err := cachedInstaller(ctx, artifact.url, artifact.sha256, options.HTTPClient, out)
+	if err != nil {
+		if mode == installFlowUpdate {
+			return Install{}, false, fmt.Errorf("Could not prepare the installer for Connext runtime %s: %w", artifact.version, err)
+		}
+		return Install{}, false, err
+	}
+
+	cliDir, err := cliRoot()
+	if err != nil {
+		return Install{}, false, err
+	}
+	logs := filepath.Join(cliDir, "logs")
+	if err := safeManagedPath(rti, logs); err != nil {
+		return Install{}, false, err
+	}
+	if err := os.MkdirAll(logs, 0o755); err != nil {
+		return Install{}, false, err
+	}
+
+	var useLock *RuntimeUseLock
+	defer func() {
+		if useLock != nil {
+			_ = useLock.Release()
+		}
+	}()
+	needsUseLock, err = prefixNeedsExclusiveUseLock(paths)
+	if err != nil {
+		return Install{}, false, err
+	}
+	if needsUseLock {
+		useLock, err = TryAcquireRuntimeUseExclusive()
+		if errors.Is(err, ErrRuntimeInUse) {
+			return Install{}, false, common.UserError{Message: err.Error()}
+		}
+		if err != nil {
+			return Install{}, false, err
+		}
+	}
+
+	var installed Install
+	var reused bool
+	lockErr := withInstallationLock(root, func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Recheck under the root lock: another product or CLI process may have finished installing.
+		if candidate := inspectSharedCandidate(root, artifact); candidate.State == CandidateReady {
+			if err := adoptSharedInstallation(paths, CLIConsumerID); err != nil {
+				return err
+			}
+			installed = candidate.Install
+			reused = true
+			return nil
+		}
+
+		if useLock == nil {
+			recheckNeed, checkErr := prefixNeedsExclusiveUseLock(paths)
+			if checkErr != nil {
+				return checkErr
+			}
+			if recheckNeed {
+				var useErr error
+				useLock, useErr = TryAcquireRuntimeUseExclusive()
+				if errors.Is(useErr, ErrRuntimeInUse) {
+					return common.UserError{Message: useErr.Error()}
+				}
+				if useErr != nil {
+					return useErr
+				}
+			}
+		}
+
+		if err := prepareSharedInstallation(paths, CLIConsumerID); err != nil {
+			return err
+		}
+
+		logFile, err := os.CreateTemp(logs, "connext-install-"+time.Now().UTC().Format("20060102T150405Z")+"-*.log")
+		if err != nil {
+			return err
+		}
+		defer logFile.Close()
+		fmt.Fprintf(logFile, "Connext setup started: %s\nPlatform: %s\nInstaller: %s\nDestination: %s\n", time.Now().UTC().Format(time.RFC3339), artifact.platform, installer, paths.Directory)
+
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		// Clear only the extracted runtime directory, preserving installation.json.
+		if info, err := os.Lstat(paths.Directory); err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("Connext runtime path is not a directory: %s", paths.Directory)
+			}
+			if err := os.RemoveAll(paths.Directory); err != nil {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+
+		fmt.Fprintf(out, "Installing Connext runtime %s into %s\nInstallation log: %s\n", artifact.version, paths.Prefix, logFile.Name())
+		if err := runManagedInstallerContext(ctx, installer, paths.Prefix, logFile, out); err != nil {
+			if mode == installFlowUpdate {
+				return formatUpdateInstallFailure(artifact.version, logFile.Name(), priorVersion, err)
+			}
+			return fmt.Errorf("Connext installation failed (see %s): %w", logFile.Name(), err)
+		}
+
+		validated, err := validateManaged(paths.Directory, artifact.version, options)
+		if err != nil {
+			if mode == installFlowUpdate {
+				return formatUpdateInstallFailure(artifact.version, logFile.Name(), priorVersion, err)
+			}
+			return fmt.Errorf("Connext installation validation failed (see %s): %w", logFile.Name(), err)
+		}
+
+		ownership, err := readInstallationOwnership(paths.Prefix)
+		if err != nil {
+			return err
+		}
+		if ownership == nil {
+			ownership = &InstallationOwnership{
+				SchemaVersion: 1,
+				SHA256:        strings.ToLower(artifact.sha256),
+				Consumers:     []string{},
+			}
+		}
+		ownership.State = "ready"
+		ownership.AddConsumer(CLIConsumerID)
+		ownership.ClearPendingRemoval()
+		if ownership.hasSessions {
+			ownership.Sessions = liveInstallationSessions(ownership)
+		}
+		if err := writeInstallationOwnership(paths.Prefix, ownership); err != nil {
+			return err
+		}
+		installed = validated
+		return nil
+	})
+	if lockErr != nil {
+		return Install{}, false, lockErr
+	}
+	return installed, reused, nil
+}
+
+func formatUpdateInstallFailure(version, logPath, priorVersion string, cause error) error {
+	if priorVersion != "" {
+		return fmt.Errorf("Could not install Connext runtime %s. See %s.\nConnext runtime %s remains selected.\n%w", version, logPath, priorVersion, cause)
+	}
+	return fmt.Errorf("Could not install Connext runtime %s. See %s.\n%w", version, logPath, cause)
+}
+
+func preflightSharedPrefix(paths sharedInstallationPaths, consumer string) error {
+	ownership, err := readInstallationOwnership(paths.Prefix)
+	if err != nil {
+		return err
+	}
+	if ownership != nil {
+		if ownership.SHA256 != strings.ToLower(paths.SHA256) {
+			return ErrShortHashCollision
+		}
+		if len(liveInstallationSessions(ownership)) > 0 {
+			return fmt.Errorf("the existing installation is still used by an active session")
+		}
+		for _, entry := range ownership.Consumers {
+			if entry != consumer {
+				return fmt.Errorf("the existing installation is still owned by another product")
+			}
+		}
+		return nil
+	}
+	if entries, err := os.ReadDir(paths.Prefix); err == nil && len(entries) > 0 {
+		return fmt.Errorf("the existing installation has no ownership metadata and cannot be replaced automatically")
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+type UpdateRuntimeOptions struct {
+	Context       context.Context
+	Output        io.Writer
+	HTTPClient    *http.Client
+	Confirmations Confirmer
+}
+
+// UpdateSharedRuntime installs or adopts the exact pinned ER 797 runtime,
+// registers CLI ownership, and then releases older CLI-owned shared runtimes
+// when Gateway and Spy are not running.
+func UpdateSharedRuntime(options UpdateRuntimeOptions) error {
+	out := options.Output
+	if out == nil {
+		out = os.Stdout
+	}
+	root, err := managedRoot()
+	if err != nil {
+		return err
+	}
+	artifacts, err := trustedArtifacts(Platform())
+	if err != nil {
+		return err
+	}
+	pinned := artifacts[0]
+	priorStatus, err := InspectSharedRuntime(MinManagedConnextVersion)
+	if err != nil {
+		return err
+	}
+	priorVersion := ""
+	if priorStatus.Selected != nil && priorStatus.Selected.Version != pinned.version {
+		priorVersion = priorStatus.Selected.Version
+	}
+
+	targetCandidate := inspectSharedCandidate(root, pinned)
+	olderCleanup := findCleanupTargets(root, artifacts[1:])
+
+	if targetCandidate.State == CandidateReady && targetCandidate.OwnedByCLI {
+		if len(olderCleanup) == 0 {
+			fmt.Fprintf(out, "Connext runtime %s is up to date.\n", pinned.version)
+			return nil
+		}
+		releasePreviousRuntimes(root, olderCleanup, out, false)
+		fmt.Fprintf(out, "Connext runtime %s is up to date.\n", pinned.version)
+		return nil
+	}
+
+	installed, reused, err := installSharedArtifact(DiscoveryOptions{
+		Context:       options.Context,
+		Output:        out,
+		HTTPClient:    options.HTTPClient,
+		MinVersion:    MinManagedConnextVersion,
+		Confirmations: options.Confirmations,
+	}, pinned, installFlowUpdate, priorVersion)
+	if err != nil {
+		return err
+	}
+
+	if reused {
+		fmt.Fprintf(out, "Reusing Connext runtime %s at %s.\n", installed.Version, installed.Path)
+	}
+	fmt.Fprintf(out, "Connext runtime %s selected for the next launch.\n", installed.Version)
+
+	olderCleanup = findCleanupTargets(root, artifacts[1:])
+	if len(olderCleanup) > 0 {
+		releasePreviousRuntimes(root, olderCleanup, out, true)
+	}
+	return nil
+}
+
+func findCleanupTargets(root string, artifacts []installerArtifact) []sharedInstallationPaths {
+	var targets []sharedInstallationPaths
+	for _, artifact := range artifacts {
+		paths := artifact.sharedPaths(root)
+		ownership, err := readInstallationOwnership(paths.Prefix)
+		if err != nil || ownership == nil {
+			continue
+		}
+		if ownership.SHA256 != strings.ToLower(artifact.sha256) {
+			continue
+		}
+		if ownership.HasConsumer(CLIConsumerID) || ownership.IsPendingRemoval() {
+			targets = append(targets, paths)
+		}
+	}
+	return targets
+}
+
+func prefixNeedsExclusiveUseLock(paths sharedInstallationPaths) (bool, error) {
+	if _, err := os.Lstat(paths.Directory); err == nil {
+		return true, nil
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	ownership, err := readInstallationOwnership(paths.Prefix)
+	if err != nil {
+		return true, nil
+	}
+	if ownership != nil && (ownership.State == "ready" || ownership.HasConsumer(CLIConsumerID)) {
+		return true, nil
+	}
+	return false, nil
+}
+
+func releasePreviousRuntimes(root string, targets []sharedInstallationPaths, out io.Writer, duringSelection bool) {
+	useLock, err := TryAcquireRuntimeUseExclusive()
+	if errors.Is(err, ErrRuntimeInUse) {
+		var useErr *RuntimeUseLockError
+		lockPath := ""
+		if errors.As(err, &useErr) {
+			lockPath = useErr.Path
+		}
+		for _, target := range targets {
+			fmt.Fprintf(out, "Kept Connext runtime %s. Stop Gateway and Spy, then run rticloud runtime uninstall %s.\n", target.Version, target.Version)
+		}
+		if lockPath != "" {
+			fmt.Fprintf(out, "Lock file: %s\n", lockPath)
+		}
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(out, "Could not release the previous runtime. Run rticloud runtime update again to retry cleanup.")
+		return
+	}
+	defer useLock.Release()
+
+	var releaseFailed bool
+	lockErr := withInstallationLock(root, func() error {
+		for _, target := range targets {
+			res, relErr := releaseSharedInstallation(target, CLIConsumerID)
+			if relErr != nil || res.Status == ReleaseRemovalFailed {
+				releaseFailed = true
+				continue
+			}
+			if !duringSelection {
+				switch res.Status {
+				case ReleaseRemoved:
+					fmt.Fprintf(out, "Removed Connext runtime %s.\n", target.Version)
+				case ReleaseKeptOtherOwners:
+					fmt.Fprintf(out, "Released rticloud ownership of Connext runtime %s.\nKept the runtime because another owner is still registered.\n", target.Version)
+				case ReleaseDeferredSessions:
+					fmt.Fprintf(out, "Deferred removal of Connext runtime %s until no sessions are using it.\n", target.Version)
+				}
+			}
+		}
+		return nil
+	})
+	if lockErr != nil {
+		var installLockErr *InstallationLockError
+		if errors.As(lockErr, &installLockErr) {
+			fmt.Fprintf(out, "Could not release the previous runtime: %s\n", installLockErr.Error())
+		} else {
+			fmt.Fprintln(out, "Could not release the previous runtime. Run rticloud runtime update again to retry cleanup.")
+		}
+		return
+	}
+	if releaseFailed {
+		fmt.Fprintln(out, "Could not release the previous runtime. Run rticloud runtime update again to retry cleanup.")
+	}
+}
+
+// UninstallSharedRuntime releases the CLI's ownership of a trusted shared
+// runtime version and removes files only when no other owners or live sessions remain.
+func UninstallSharedRuntime(version string, out io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	version = strings.TrimSpace(version)
+	goos, goarch := Platform()
+	artifact, err := trustedArtifactForVersion(goos, goarch, version)
+	if err != nil {
+		return err
+	}
+	root, err := managedRoot()
+	if err != nil {
+		return err
+	}
+	paths := artifact.sharedPaths(root)
+
+	useLock, err := TryAcquireRuntimeUseExclusive()
+	if errors.Is(err, ErrRuntimeInUse) {
+		return common.UserError{Message: err.Error()}
+	}
+	if err != nil {
+		return err
+	}
+	defer useLock.Release()
+
+	var result ReleaseResult
+	lockErr := withInstallationLock(root, func() error {
+		var relErr error
+		result, relErr = releaseSharedInstallation(paths, CLIConsumerID)
+		return relErr
+	})
+	if lockErr != nil {
+		return lockErr
+	}
+
+	switch result.Status {
+	case ReleaseNotOwned:
+		return common.UserError{Message: fmt.Sprintf("No rticloud-owned shared Connext runtime matches %s.", version)}
+	case ReleaseRemoved:
+		fmt.Fprintf(out, "Removed Connext runtime %s.\n", version)
+		return nil
+	case ReleaseKeptOtherOwners:
+		fmt.Fprintf(out, "Released rticloud ownership of Connext runtime %s.\nKept the runtime because another owner is still registered.\n", version)
+		return nil
+	case ReleaseDeferredSessions:
+		if result.ReleasedOwner {
+			fmt.Fprintf(out, "Released rticloud ownership of Connext runtime %s.\n", version)
+		}
+		fmt.Fprintf(out, "Deferred removal of Connext runtime %s until no sessions are using it.\n", version)
+		return nil
+	case ReleaseRemovalFailed:
+		return common.UserError{Message: fmt.Sprintf("Could not remove Connext runtime %s. Close any programs using it, then retry.\n%v", version, result.Err)}
+	default:
+		return nil
+	}
 }
 
 const (
@@ -332,62 +772,4 @@ func alternativeInstallationHint() string {
 		extension = shell
 	}
 	return "To use another installation, set NDDSHOME or source its environment script:\n  source \"<installation-dir>/resource/scripts/rtisetenv_" + bundle + "." + extension + "\""
-}
-
-func installationLicenseRecoveryPath(directory string) string {
-	return filepath.Join(filepath.Dir(directory), ".rticloud-license-recovery.dat")
-}
-
-// Called under the installer lock before reusing or replacing an installation.
-// Keep the recovery copy until the restored file has been written and verified.
-func restoreInstallationLicense(directory string) error {
-	path := installationLicenseRecoveryPath(directory)
-	root, err := managedRoot()
-	if err != nil {
-		return err
-	}
-	if err := safeManagedPath(filepath.Dir(filepath.Dir(root)), path); err != nil {
-		return err
-	}
-	contents, err := readCopyableLicense(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := writeVerifiedLicense(filepath.Join(directory, LicenseFileName), contents); err != nil {
-		return err
-	}
-	return os.Remove(path)
-}
-
-// Never follow a local symlink during repair. The saved license can replace it,
-// but a failed read of a regular local file must still stop destructive repair.
-func installationLicenseForRepair(directory string) ([]byte, error) {
-	local := filepath.Join(directory, LicenseFileName)
-	contents, err := readCopyableLicense(local)
-	if err == nil {
-		return contents, nil
-	}
-	info, statErr := os.Lstat(local)
-	if statErr != nil || info.Mode()&os.ModeSymlink == 0 {
-		return nil, err
-	}
-	saved, savedErr := managedLicensePath()
-	if savedErr != nil {
-		return nil, savedErr
-	}
-	root, savedErr := managedRoot()
-	if savedErr != nil {
-		return nil, savedErr
-	}
-	if savedErr := safeManagedPath(filepath.Dir(filepath.Dir(root)), saved); savedErr != nil {
-		return nil, savedErr
-	}
-	contents, savedErr = readCopyableLicense(saved)
-	if savedErr != nil {
-		return nil, fmt.Errorf("%w; no readable saved license to replace the local symlink: %v", err, savedErr)
-	}
-	return contents, nil
 }

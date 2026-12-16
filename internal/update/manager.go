@@ -136,6 +136,7 @@ func (manager *Manager) Run(ctx context.Context, options Options) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "Updated rticloud from %s to %s.\n", status.CurrentVersion, status.LatestVersion)
+	_, _ = fmt.Fprintln(out, "Run rticloud update --check to check the Connext runtime.")
 	return nil
 }
 

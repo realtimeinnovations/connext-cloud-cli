@@ -497,6 +497,13 @@ func enqueueCollectorDiscoveryLine(lines chan string, mu *sync.Mutex, line strin
 	}
 }
 
+func (app *GatewayApp) StopCollector() {
+	if app == nil || app.collectorProcess == nil {
+		return
+	}
+	app.stopManagedCollector(app.collectorProcess.Pid)
+}
+
 func (app *GatewayApp) stopManagedCollector(pid int) bool {
 	if pid <= 0 || app.collectorProcess == nil || app.collectorProcess.Pid != pid {
 		return false

@@ -230,7 +230,7 @@ func TestStartCollectorLaunchesProcess(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(collectorDir, "edge-collector.xml"), []byte(`<dds><collector_service name="edge_collector"/></dds>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	install := filepath.Join(tmpDir, ".rti", "rticloud", "installations", "7.7.0.1", "linux_x64", "rti_connext_dds-7.7.0")
+	install := filepath.Join(tmpDir, ".rti", "installations", "7.7.0.2", "abcdef123456", "linux_x64", "rti_connext_dds-7.7.0")
 	t.Setenv("RTICLOUD_TEST_LICENSE", filepath.Join(tmpDir, ".rti", "rticloud", "licenses", "rti_license.dat"))
 	binDir := filepath.Join(install, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -554,7 +554,7 @@ func TestRunRoutingServiceWritesRuntimeStateAndLogs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(routingDir, "my-gw.xml"), []byte("<routing/>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	install := filepath.Join(tmpDir, ".rti", "rticloud", "installations", "7.7.0.1", "linux_x64", "rti_connext_dds-7.7.0")
+	install := filepath.Join(tmpDir, ".rti", "installations", "7.7.0.2", "abcdef123456", "linux_x64", "rti_connext_dds-7.7.0")
 	t.Setenv("RTICLOUD_TEST_LICENSE", filepath.Join(tmpDir, ".rti", "rticloud", "licenses", "rti_license.dat"))
 	binDir := filepath.Join(install, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {

@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -23,7 +22,7 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 )
 
-const installerVersion = "7.7.0.1"
+const installerVersion = "7.7.0.2"
 
 func managedTestEnvironment(t *testing.T) string {
 	t.Helper()
@@ -43,6 +42,39 @@ func writeManagedFixture(t *testing.T, prefix, version string) string {
 	t.Helper()
 	directory := createConnextInstall(t, prefix, "7.7.0", "rtiroutingservice", "rtiddsspy", "rticollectorservicelite")
 	writeVersions(t, directory, fmt.Sprintf(`<rti><host><base_version>%s</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`, version))
+	return directory
+}
+
+func writeSharedFixture(t *testing.T, root, version string) string {
+	t.Helper()
+	return writeSharedFixtureWithOwners(t, root, version, []string{CLIConsumerID})
+}
+
+func writeSharedFixtureWithOwners(t *testing.T, root, version string, consumers []string) string {
+	t.Helper()
+	goos, goarch := Platform()
+	artifact, err := trustedArtifactForVersion(goos, goarch, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeSharedArtifactFixture(t, root, artifact, version, consumers, nil)
+}
+
+func writeSharedArtifactFixture(t *testing.T, root string, artifact installerArtifact, xmlVersion string, consumers []string, sessions []InstallationSession) string {
+	t.Helper()
+	paths := artifact.sharedPaths(root)
+	directory := writeManagedFixture(t, paths.Prefix, xmlVersion)
+	meta := InstallationOwnership{
+		SchemaVersion: 1,
+		State:         "ready",
+		SHA256:        artifact.sha256,
+		Consumers:     consumers,
+		Sessions:      sessions,
+		hasSessions:   len(sessions) > 0,
+	}
+	if err := writeInstallationOwnership(paths.Prefix, &meta); err != nil {
+		t.Fatal(err)
+	}
 	return directory
 }
 
@@ -66,11 +98,11 @@ func TestRtiRoot(t *testing.T) {
 
 func TestManagedDiscoveryValidatesMetadataAndPlatform(t *testing.T) {
 	root := managedTestEnvironment(t)
-	expected := writeManagedFixture(t, filepath.Join(root, "7.7.0.1", "linux_x64"), "7.7.0.1")
-	writeManagedFixture(t, filepath.Join(root, "9.0.0.1", "linux_x64"), "7.7.0.1")
-	writeManagedFixture(t, filepath.Join(root, "7.7.0.2", "darwin_arm64"), "7.7.0.2")
+	expected := writeSharedFixture(t, root, installerVersion)
+	writeManagedFixture(t, filepath.Join(root, "9.0.0.1", "abcdef123456", "linux_x64"), installerVersion)
+	writeManagedFixture(t, filepath.Join(root, installerVersion, "abcdef123456", "darwin_arm64"), installerVersion)
 	install, err := DiscoverInstall(map[string]string{}, DiscoveryOptions{})
-	if err != nil || install.Path != expected || install.Version != "7.7.0.1" {
+	if err != nil || install.Path != expected || install.Version != installerVersion {
 		t.Fatalf("%#v %v", install, err)
 	}
 	// An explicit environment override still takes precedence.
@@ -92,7 +124,7 @@ func TestManagedRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), root); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installManaged(DiscoveryOptions{Confirmations: ConfirmationFromSelector(func(string, []string, string) (string, error) {
+	if _, err := selectOrInstallManaged(DiscoveryOptions{Confirmations: ConfirmationFromSelector(func(string, []string, string) (string, error) {
 		return AcceptManagedDownloadLabel, nil
 	})}); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("unexpected error: %v", err)
@@ -100,12 +132,45 @@ func TestManagedRejectsSymlink(t *testing.T) {
 }
 
 func TestManagedReusesValidInstallWithoutNetwork(t *testing.T) {
-	root := managedTestEnvironment(t)
-	expected := writeManagedFixture(t, filepath.Join(root, installerVersion, "linux_x64"), installerVersion)
-	var out bytes.Buffer
-	install, err := installManaged(DiscoveryOptions{HTTPClient: rejectDownloadClient(t), Confirmations: scriptedConfirmation("", &out)})
-	if err != nil || install.Path != expected || out.Len() != 0 {
-		t.Fatalf("install=%#v err=%v unexpected prompt=%q", install, err, out.String())
+	const previousVersion = "7.7.0.1"
+	for _, test := range []struct {
+		name           string
+		currentVersion string
+		selectPrevious bool
+		wantVersion    string
+		inspectVersion string
+	}{
+		{name: "previous only", wantVersion: previousVersion, inspectVersion: previousVersion},
+		{name: "prefer current", currentVersion: installerVersion, wantVersion: installerVersion, inspectVersion: installerVersion},
+		{name: "invalid current", currentVersion: "7.6.0.1", wantVersion: previousVersion, inspectVersion: previousVersion},
+		{name: "explicit previous NDDSHOME", currentVersion: installerVersion, selectPrevious: true, wantVersion: previousVersion, inspectVersion: installerVersion},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := managedTestEnvironment(t)
+			previous := writeSharedFixture(t, root, previousVersion)
+			var current string
+			if test.currentVersion != "" {
+				artifact, _ := bundledInstaller("linux", "amd64")
+				current = writeSharedArtifactFixture(t, root, artifact, test.currentVersion, []string{CLIConsumerID}, nil)
+			}
+			env := map[string]string{}
+			if test.selectPrevious {
+				env["NDDSHOME"] = previous
+			}
+			var out bytes.Buffer
+			install, err := DiscoverInstall(env, DiscoveryOptions{HTTPClient: rejectDownloadClient(t), Confirmations: scriptedConfirmation("", &out)})
+			wantPath := previous
+			if test.wantVersion == installerVersion {
+				wantPath = current
+			}
+			if err != nil || install.Path != wantPath || install.Version != test.wantVersion || !IsManagedInstallation(install) || out.Len() != 0 {
+				t.Fatalf("install=%#v err=%v unexpected prompt=%q", install, err, out.String())
+			}
+			status, err := InspectSharedRuntime("7.7.0.1")
+			if err != nil || status.Selected == nil || status.Selected.Version != test.inspectVersion {
+				t.Fatalf("status=%#v err=%v", status, err)
+			}
+		})
 	}
 }
 
@@ -116,7 +181,11 @@ func TestManagedInstallVerifiedDownloadAndFailures(t *testing.T) {
 	for _, scenario := range []string{"success", "repair", "repair-exit", "checksum", "exit", "metadata"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := managedTestEnvironment(t)
-			script := `#!/bin/sh
+			version := installerVersion
+			if scenario == "metadata" {
+				version = "7.6.0.1"
+			}
+			script := fmt.Sprintf(`#!/bin/sh
 while [ "$#" -gt 0 ]; do
  if [ "$1" = "--prefix" ]; then shift; prefix="$1"; fi
  shift
@@ -126,14 +195,11 @@ printf '#!/bin/sh\n' > "$prefix/rti_connext_dds-7.7.0/bin/rtiroutingservice"
 chmod +x "$prefix/rti_connext_dds-7.7.0/bin/rtiroutingservice"
 cp "$prefix/rti_connext_dds-7.7.0/bin/rtiroutingservice" "$prefix/rti_connext_dds-7.7.0/bin/rtiddsspy"
 cp "$prefix/rti_connext_dds-7.7.0/bin/rtiroutingservice" "$prefix/rti_connext_dds-7.7.0/bin/rticollectorservicelite"
-printf '<rti><host><base_version>7.7.0.1</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>' > "$prefix/rti_connext_dds-7.7.0/rti_versions.xml"
+printf '<rti><host><base_version>%s</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>' > "$prefix/rti_connext_dds-7.7.0/rti_versions.xml"
 echo installed
-`
+`, version)
 			if scenario == "exit" || scenario == "repair-exit" {
 				script = "#!/bin/sh\nexit 1\n"
-			}
-			if scenario == "metadata" {
-				script = strings.ReplaceAll(script, "7.7.0.1", "7.6.0.1")
 			}
 			artifact, artifactErr := bundledInstaller("linux", "amd64")
 			if artifactErr != nil {
@@ -141,48 +207,44 @@ echo installed
 			}
 			artifact.sha256 = fmt.Sprintf("%x", sha256.Sum256([]byte(script)))
 			if scenario == "checksum" {
-				artifact.sha256 = "invalid"
+				artifact.sha256 = strings.Repeat("b", 64)
 			}
+			paths := artifact.sharedPaths(root)
 			getFixture := func(string) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, ContentLength: -1, Body: io.NopCloser(strings.NewReader(script))}, nil
 			}
-			var repairedDirectory, sibling string
+			var repairedDirectory string
 			if scenario == "repair" || scenario == "repair-exit" {
-				prefix := filepath.Join(root, installerVersion, platformDirectory())
-				repairedDirectory = writeManagedFixture(t, prefix, installerVersion)
+				repairedDirectory = writeSharedArtifactFixture(t, root, artifact, installerVersion, []string{CLIConsumerID}, nil)
 				if err := os.Remove(Executable(repairedDirectory, "rtiddsspy")); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Remove(Executable(repairedDirectory, "rtiroutingservice")); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(filepath.Join(t.TempDir(), "missing-external-tool"), Executable(repairedDirectory, "rtiroutingservice")); err != nil {
-					t.Fatal(err)
-				}
-
 				if err := os.WriteFile(filepath.Join(repairedDirectory, "incomplete"), nil, 0600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(repairedDirectory, LicenseFileName), []byte("preserved license"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				sibling = filepath.Join(prefix, "unrelated")
-				if err := os.WriteFile(sibling, []byte("keep"), 0600); err != nil {
-					t.Fatal(err)
-				}
 			}
-			result, err := installManagedArtifact(DiscoveryOptions{HTTPClient: &http.Client{Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) { return getFixture(r.URL.String()) })}, Confirmations: scriptedConfirmation("2\n", io.Discard)}, artifact)
+			result, _, err := installSharedArtifact(DiscoveryOptions{
+				HTTPClient:    &http.Client{Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) { return getFixture(r.URL.String()) })},
+				Confirmations: scriptedConfirmation("2\n", io.Discard),
+				Output:        io.Discard,
+			}, artifact, installFlowUpdate, "")
 			if scenario == "success" || scenario == "repair" {
 				if err != nil || result.Version != installerVersion {
 					t.Fatalf("%#v %v", result, err)
 				}
-				if _, err := os.Stat(filepath.Join(result.Path, "doc")); !os.IsNotExist(err) {
-					t.Fatal("successful installation was not trimmed")
+				// Shared installations must NOT be pruned.
+				if _, err := os.Stat(filepath.Join(result.Path, "doc")); err != nil {
+					t.Fatal("shared installation should keep doc directory intact")
 				}
-				if _, err := os.Stat(filepath.Join(result.Path, "lib")); !os.IsNotExist(err) {
-					t.Fatal("library directory was not trimmed")
+				if _, err := os.Stat(filepath.Join(result.Path, "lib")); err != nil {
+					t.Fatal("shared installation should keep lib directory intact")
 				}
-				logs, _ := filepath.Glob(filepath.Join(filepath.Dir(root), "logs", "*.log"))
+				meta, metaErr := readInstallationOwnership(paths.Prefix)
+				if metaErr != nil || meta == nil || !meta.HasConsumer(CLIConsumerID) {
+					t.Fatalf("ownership metadata not written: %+v %v", meta, metaErr)
+				}
+				cliDir, _ := cliRoot()
+				logs, _ := filepath.Glob(filepath.Join(cliDir, "logs", "*.log"))
 				if len(logs) != 1 {
 					t.Fatal(logs)
 				}
@@ -197,38 +259,16 @@ echo installed
 				if _, err := os.Stat(filepath.Join(repairedDirectory, "incomplete")); !os.IsNotExist(err) {
 					t.Fatal("incomplete tree was not replaced")
 				}
-				if _, err := os.Stat(sibling); err != nil {
-					t.Fatal("repair removed sibling")
-				}
-				canonical, _ := managedLicensePath()
-				if _, err := os.Lstat(canonical); !os.IsNotExist(err) {
-					t.Fatalf("repair silently imported a license into the shared store: %v", err)
-				}
-				data, err := os.ReadFile(filepath.Join(repairedDirectory, LicenseFileName))
-				if err != nil || string(data) != "preserved license" {
-					t.Fatalf("license lost during repair: %q %v", data, err)
-				}
-			}
-			if scenario == "metadata" {
-				if _, err := os.Stat(filepath.Join(root, installerVersion, platformDirectory(), "rti_connext_dds-7.7.0", "doc")); err != nil {
-					t.Fatal("invalid installation was trimmed")
-				}
 			}
 			if scenario == "checksum" {
 				if _, err := os.Stat(filepath.Join(root, installerVersion)); !os.IsNotExist(err) {
 					t.Fatalf("unverified installer executed: %v", err)
 				}
 			}
-
-			lock, err := os.OpenFile(filepath.Join(root, ".installer-"+installerVersion+"-"+platformDirectory()+".lock"), os.O_RDWR, 0600)
-			if err != nil {
-				t.Fatal(err)
+			// Shared root lock directory must be released after completion.
+			if _, err := os.Stat(filepath.Join(root, InstallationLockDirName)); !os.IsNotExist(err) {
+				t.Fatalf("shared root lock was not released: %v", err)
 			}
-			defer lock.Close()
-			if err := lockInstallerFile(lock); err != nil {
-				t.Fatalf("lock was not released: %v", err)
-			}
-
 		})
 	}
 }
@@ -297,20 +337,18 @@ func TestPlatformInstallerCommands(t *testing.T) {
 	}
 }
 
-func TestPendingInstallationNeedsConfirmationBeforeRepair(t *testing.T) {
+func TestMissingMetadataInstallationIsRejectedWithoutConfirmation(t *testing.T) {
 	root := managedTestEnvironment(t)
-	prefix := filepath.Join(root, installerVersion, "linux_x64")
-	writeManagedFixture(t, prefix, installerVersion)
-	if err := os.WriteFile(filepath.Join(prefix, installationPendingFile), nil, 0o600); err != nil {
+	artifact, err := bundledInstaller("linux", "amd64")
+	if err != nil {
 		t.Fatal(err)
 	}
+	paths := artifact.sharedPaths(root)
+	writeManagedFixture(t, paths.Prefix, installerVersion)
 	if _, err := DiscoverInstall(map[string]string{}, DiscoveryOptions{}); err == nil {
-		t.Fatal("discovered unfinished installation")
+		t.Fatal("discovered installation without ownership metadata")
 	}
-	if _, err := installManaged(DiscoveryOptions{}); err == nil || !strings.Contains(err.Error(), "confirm the download") {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, err := os.Stat(prefix); err != nil {
+	if _, err := os.Stat(paths.Prefix); err != nil {
 		t.Fatal("existing installation removed")
 	}
 }
@@ -331,10 +369,10 @@ func TestMissingManagedInstallRequiresConsentBeforeDownload(t *testing.T) {
 				}
 				options.Confirmations = scriptedConfirmation(input, &out)
 			}
-			if _, err := installManaged(options); err == nil {
+			if _, err := selectOrInstallManaged(options); err == nil {
 				t.Fatal("expected cancellation or missing consent")
 			}
-			if _, err := os.Stat(filepath.Join(root, installerVersion, platformDirectory())); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(root, installerVersion)); !os.IsNotExist(err) {
 				t.Fatal("installation prefix created without consent")
 			}
 		})
@@ -369,222 +407,3 @@ func TestAlternativeInstallationHintUsesHostScript(t *testing.T) {
 type testRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f testRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestManagedRepairRecoversLicenseAfterAbruptExit(t *testing.T) {
-	const childHome = "RTICLOUD_TEST_REPAIR_HOME"
-	if home := os.Getenv(childHome); home != "" {
-		UserHomeDir = func() (string, error) { return home, nil }
-		Platform = func() (string, string) { return "linux", "amd64" }
-	} else {
-		managedTestEnvironment(t)
-	}
-	root, err := managedRoot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefix := filepath.Join(root, installerVersion, platformDirectory())
-	script := "#!/bin/sh\nexit 1\n"
-	artifact, err := bundledInstaller("linux", "amd64")
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifact.sha256 = fmt.Sprintf("%x", sha256.Sum256([]byte(script)))
-	options := DiscoveryOptions{
-		HTTPClient: &http.Client{Transport: testRoundTripper(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 200, ContentLength: -1, Body: io.NopCloser(strings.NewReader(script))}, nil
-		})},
-		Confirmations: ConfirmFunc(func(Confirmation) (bool, error) { return true, nil }),
-		Output:        io.Discard,
-	}
-	oldRun := runInstallerCommand
-	t.Cleanup(func() { runInstallerCommand = oldRun })
-	if os.Getenv(childHome) != "" {
-		runInstallerCommand = func(context.Context, string, []string, io.Writer, io.Writer, func(string) string) error {
-			os.Exit(23) // Abrupt exit bypasses every restoration defer.
-			return nil
-		}
-		_, err := installManagedArtifact(options, artifact)
-		t.Fatalf("expected abrupt exit, got %v", err)
-	}
-	directory := writeManagedFixture(t, prefix, installerVersion)
-	license := filepath.Join(directory, LicenseFileName)
-	if err := os.WriteFile(license, []byte("installation-only license"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(Executable(directory, "rtiddsspy")); err != nil {
-		t.Fatal(err)
-	}
-	home, _ := UserHomeDir()
-	child := exec.Command(os.Args[0], "-test.run=^TestManagedRepairRecoversLicenseAfterAbruptExit$")
-	child.Env = append(os.Environ(), childHome+"="+home)
-	if output, err := child.CombinedOutput(); err == nil {
-		t.Fatal("expected abrupt exit")
-	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 23 {
-		t.Fatalf("child: %v\n%s", err, output)
-	}
-	if _, err := os.Stat(license); !os.IsNotExist(err) {
-		t.Fatalf("installer had not removed the old license: %v", err)
-	}
-	recovery := installationLicenseRecoveryPath(directory)
-	if data, err := os.ReadFile(recovery); err != nil || string(data) != "installation-only license" {
-		t.Fatalf("recovery copy: %q %v", data, err)
-	}
-	runInstallerCommand = func(context.Context, string, []string, io.Writer, io.Writer, func(string) string) error {
-		writeManagedFixture(t, prefix, installerVersion)
-		return nil
-	}
-	if _, err := installManagedArtifact(options, artifact); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(license); err != nil || string(data) != "installation-only license" {
-		t.Fatalf("restored license: %q %v", data, err)
-	}
-	if _, err := os.Stat(recovery); !os.IsNotExist(err) {
-		t.Fatalf("recovery copy was not cleaned up: %v", err)
-	}
-	canonical, _ := managedLicensePath()
-	if _, err := os.Stat(canonical); !os.IsNotExist(err) {
-		t.Fatalf("repair silently imported license: %v", err)
-	}
-}
-
-func TestManagedDiscoveryRecoversLicenseBeforeReusingInstall(t *testing.T) {
-	root := managedTestEnvironment(t)
-	directory := writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion)
-	recovery := installationLicenseRecoveryPath(directory)
-	if err := writeVerifiedLicense(recovery, []byte("recover me")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := DiscoverInstall(map[string]string{}, DiscoveryOptions{HTTPClient: &http.Client{Transport: testRoundTripper(func(*http.Request) (*http.Response, error) {
-		t.Fatal("recovery must not download an installer")
-		return nil, nil
-	})}}); err != nil {
-		t.Fatal(err)
-	}
-	if data, err := os.ReadFile(filepath.Join(directory, LicenseFileName)); err != nil || string(data) != "recover me" {
-		t.Fatalf("restored license: %q %v", data, err)
-	}
-	if _, err := os.Stat(recovery); !os.IsNotExist(err) {
-		t.Fatalf("recovery copy was not cleaned up: %v", err)
-	}
-}
-
-func TestManagedHealthyInstallBypassesInstallerLock(t *testing.T) {
-	root := managedTestEnvironment(t)
-	artifact, err := bundledInstaller("linux", "amd64")
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory := writeManagedFixture(t, filepath.Dir(artifact.installationPath(root)), installerVersion)
-	lock, err := os.OpenFile(filepath.Join(root, ".installer-"+artifact.version+"-"+artifact.platform+".lock"), os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if err := lockInstallerFile(lock); err != nil {
-		t.Fatal(err)
-	}
-	for _, marker := range []string{"", filepath.Join(filepath.Dir(directory), installationPendingFile), installationLicenseRecoveryPath(directory)} {
-		if marker != "" {
-			if err := os.WriteFile(marker, []byte("pending recovery"), 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		install, err := installManagedArtifact(DiscoveryOptions{Output: io.Discard}, artifact)
-		if marker == "" {
-			if err != nil || install.Path != directory {
-				t.Fatalf("healthy installation: %+v %v", install, err)
-			}
-		} else {
-			if err == nil || !strings.Contains(err.Error(), "another Connext setup is running") {
-				t.Fatalf("marker %s bypassed lock: %v", marker, err)
-			}
-			if err := os.Remove(marker); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-}
-
-func TestManagedRepairUsesSavedLicenseForLocalSymlink(t *testing.T) {
-	for _, scenario := range []string{"readable-target", "dangling-target", "missing-saved", "symlinked-saved"} {
-		t.Run(scenario, func(t *testing.T) {
-			root := managedTestEnvironment(t)
-			artifact, err := bundledInstaller("linux", "amd64")
-			if err != nil {
-				t.Fatal(err)
-			}
-			prefix := filepath.Dir(artifact.installationPath(root))
-			directory := writeManagedFixture(t, prefix, installerVersion)
-			if err := os.Remove(Executable(directory, "rtiddsspy")); err != nil {
-				t.Fatal(err)
-			}
-			outside := filepath.Join(t.TempDir(), "outside.dat")
-			if scenario != "dangling-target" {
-				if err := os.WriteFile(outside, []byte("unrelated"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			license := filepath.Join(directory, LicenseFileName)
-			if err := os.Symlink(outside, license); err != nil {
-				t.Skipf("symlink unavailable: %v", err)
-			}
-			saved, _ := managedLicensePath()
-			if scenario != "missing-saved" {
-				if err := writeVerifiedLicense(saved, []byte(validTestConnextLicense)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if scenario == "symlinked-saved" {
-				if err := os.Remove(saved); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(outside, saved); err != nil {
-					t.Fatal(err)
-				}
-			}
-			script := "#!/bin/sh\nexit 1\n"
-			artifact.sha256 = fmt.Sprintf("%x", sha256.Sum256([]byte(script)))
-			oldRun := runInstallerCommand
-			t.Cleanup(func() { runInstallerCommand = oldRun })
-			ran := false
-			runInstallerCommand = func(context.Context, string, []string, io.Writer, io.Writer, func(string) string) error {
-				ran = true
-				writeManagedFixture(t, prefix, installerVersion)
-				return nil
-			}
-			_, err = installManagedArtifact(DiscoveryOptions{
-				Output:        io.Discard,
-				Confirmations: ConfirmFunc(func(Confirmation) (bool, error) { return true, nil }),
-				HTTPClient: &http.Client{Transport: testRoundTripper(func(*http.Request) (*http.Response, error) {
-					return &http.Response{StatusCode: 200, ContentLength: -1, Body: io.NopCloser(strings.NewReader(script))}, nil
-				})},
-			}, artifact)
-			if scenario == "missing-saved" || scenario == "symlinked-saved" {
-				if err == nil || ran {
-					t.Fatalf("unsafe repair proceeded: ran=%v err=%v", ran, err)
-				}
-				if target, err := os.Readlink(license); err != nil || target != outside {
-					t.Fatalf("local symlink changed: %q %v", target, err)
-				}
-			} else {
-				if err != nil || !ran {
-					t.Fatalf("repair failed: ran=%v err=%v", ran, err)
-				}
-				if data, err := readCopyableLicense(license); err != nil || string(data) != validTestConnextLicense {
-					t.Fatalf("local license: %q %v", data, err)
-				}
-				if data, err := readCopyableLicense(saved); err != nil || string(data) != validTestConnextLicense {
-					t.Fatalf("saved license changed: %q %v", data, err)
-				}
-			}
-			if scenario == "dangling-target" {
-				if _, err := os.Lstat(outside); !os.IsNotExist(err) {
-					t.Fatalf("dangling target created: %v", err)
-				}
-			} else if data, err := os.ReadFile(outside); err != nil || string(data) != "unrelated" {
-				t.Fatalf("external target changed: %q %v", data, err)
-			}
-		})
-	}
-}

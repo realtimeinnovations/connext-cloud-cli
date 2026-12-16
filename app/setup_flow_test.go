@@ -79,7 +79,8 @@ func newSetupFixture(t *testing.T, input string) *setupFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setupWrite(t, filepath.Join(f.install, "rti_versions.xml"), `<rti><host><base_version>7.7.0.1</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
+	setupWrite(t, filepath.Join(filepath.Dir(f.install), connext.InstallationOwnershipFile), `{"schemaVersion":1,"state":"ready","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`)
+	setupWrite(t, filepath.Join(f.install, "rti_versions.xml"), `<rti><host><base_version>7.7.0.2</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
 	for _, name := range []string{"rtiroutingservice", "rtiddsspy", "rticollectorservicelite"} {
 		setupWrite(t, connext.Executable(f.install, name), "fixture executable")
 	}
@@ -260,7 +261,7 @@ func TestGatewaySetupFromScriptedInput(t *testing.T) {
 				t.Fatalf("unexpected create: %+v", posts)
 			}
 			output := tui.StripANSIEscapes(f.out.String())
-			setupOrder(t, output, "Connext Cloud Gateway setup", "Using Connext Pro 7.7.0.1", "Select gateway capability:", "Configuration saved to", "Downloaded")
+			setupOrder(t, output, "Connext Cloud Gateway setup", "Using Connext Pro 7.7.0.2", "Select gateway capability:", "Configuration saved to", "Downloaded")
 			if tc.reload {
 				setupOrder(t, output, "Create an Edge Gateway application", "Reloading templates...", "Configuration saved to")
 			}
@@ -325,7 +326,7 @@ func TestSpySetupFromScriptedInput(t *testing.T) {
 				t.Fatalf("unexpected create: %+v", posts)
 			}
 			output := tui.StripANSIEscapes(f.out.String())
-			setupOrder(t, output, "Connext Cloud Spy setup", "Using Connext Pro 7.7.0.1", "Select Databus:", "Select Cloud Native application", "Configuration saved to", "Downloaded cloud application template")
+			setupOrder(t, output, "Connext Cloud Spy setup", "Using Connext Pro 7.7.0.2", "Select Databus:", "Select Cloud Native application", "Configuration saved to", "Downloaded cloud application template")
 			if tc.reload {
 				setupOrder(t, output, "Create Cloud Native application in Connext Cloud dashboard", "Reloading applications...", "Configuration saved to")
 			}

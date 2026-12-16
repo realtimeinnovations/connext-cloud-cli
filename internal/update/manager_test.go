@@ -281,6 +281,9 @@ func TestRunInstallsVerifiedUnixArchive(t *testing.T) {
 	if !strings.Contains(out.String(), "Updated rticloud from 1.2.3 to 1.2.4") {
 		t.Fatalf("unexpected output: %s", out.String())
 	}
+	if !strings.Contains(out.String(), "Run rticloud update --check to check the Connext runtime.") {
+		t.Fatalf("missing post-update runtime check hint: %s", out.String())
+	}
 }
 
 func TestRunPreservesInstalledBinary(t *testing.T) {

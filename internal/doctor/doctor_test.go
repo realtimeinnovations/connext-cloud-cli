@@ -68,7 +68,8 @@ func fixture(t *testing.T) (Options, string, connext.Install) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(path, "rti_versions.xml"), `<rti><host><base_version>7.7.0.1</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
+	writeFile(t, filepath.Join(filepath.Dir(path), connext.InstallationOwnershipFile), `{"schemaVersion":1,"state":"ready","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`)
+	writeFile(t, filepath.Join(path, "rti_versions.xml"), `<rti><host><base_version>7.7.0.2</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
 	for _, tool := range []string{"rtiroutingservice", "rticollectorservicelite", "rtiddsspy"} {
 		writeFile(t, connext.Executable(path, tool), "launcher")
 	}
@@ -85,7 +86,7 @@ func fixture(t *testing.T) (Options, string, connext.Install) {
 		}
 		return response(200, `{"databuses":{}}`), nil
 	})}}
-	return options, home, connext.Install{Path: path, Version: "7.7.0.1"}
+	return options, home, connext.Install{Path: path, Version: "7.7.0.2"}
 }
 func check(t *testing.T, r Report, id string) Check {
 	t.Helper()
@@ -313,7 +314,7 @@ func TestLocalFailuresRemainScoped(t *testing.T) {
 	writeFile(t, o.GatewayPath, "[invalid: yaml")
 	os.Remove(o.SpyPath)
 	r := Run(context.Background(), o)
-	if check(t, r, "managed_connext").Status != "pass" || check(t, r, "gateway_tools").Status != "pass" || check(t, r, "spy_tool").Status != "fail" || check(t, r, "gateway_config").Status != "fail" || check(t, r, "spy_config").Status != "skip" {
+	if check(t, r, "managed_connext").Status != "fail" || check(t, r, "gateway_tools").Status != "skip" || check(t, r, "spy_tool").Status != "skip" || check(t, r, "gateway_config").Status != "fail" || check(t, r, "spy_config").Status != "skip" {
 		t.Fatal(r)
 	}
 	if r.ExitCode != 1 {
@@ -340,7 +341,7 @@ func TestSymlinkedRTIRootBlocksManagedChecks(t *testing.T) {
 	before := snapshot(t, target)
 	r := Run(context.Background(), o)
 	c := check(t, r, "managed_connext")
-	if c.Status != CheckFail || c.Code != "CONNEXT_INVALID" || c.RequiredAction != "repair_connext" {
+	if c.Status != CheckFail || c.Code != "CONNEXT_INVALID" || c.RequiredAction != "update_connext_runtime" {
 		t.Fatalf("symlinked RTI root should block installation: %+v", c)
 	}
 	if r.Healthy || r.ExitCode != 1 {
@@ -361,9 +362,9 @@ func TestMissingAndIncompleteInstallation(t *testing.T) {
 	for _, marker := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "incomplete"}[marker], func(t *testing.T) {
 			o, _, install := fixture(t)
-			os.RemoveAll(install.Path)
+			os.RemoveAll(filepath.Dir(install.Path))
 			if marker {
-				writeFile(t, filepath.Join(filepath.Dir(install.Path), ".rticloud-installing"), "pending")
+				writeFile(t, filepath.Join(filepath.Dir(install.Path), connext.InstallationOwnershipFile), `{"schemaVersion":1,"state":"installing","sha256":"a28043822d14a13031c7bb23da88fce00c68480859cc8dc98648cb48056cb32e","consumers":["rticloud"]}`)
 			}
 			r := Run(context.Background(), o)
 			want := CheckWarn

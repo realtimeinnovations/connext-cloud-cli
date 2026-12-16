@@ -90,12 +90,12 @@ func TestManagedLicenseCopiesAndPreservesEnvironment(t *testing.T) {
 	root := managedTestEnvironment(t)
 	t.Setenv("NDDSHOME", "")
 	t.Setenv("RTI_LICENSE_FILE", "")
-	directory := writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion)
+	directory := writeSharedFixture(t, root, installerVersion)
 	install := Install{Path: directory, Version: installerVersion}
 	if ok, err := ProvisionManagedLicense(install, nil, false); err != nil || ok {
 		t.Fatalf("%v %v", ok, err)
 	}
-	old := filepath.Join(root, "7.6.0.1", platformDirectory(), "rti_connext_dds-7.6.0")
+	old := filepath.Join(root, "7.6.0.1", "abcdef123456", platformDirectory(), "rti_connext_dds-7.6.0")
 	if err := os.MkdirAll(old, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestManagedLicenseImportRequiresConfirmation(t *testing.T) {
 			root := managedTestEnvironment(t)
 			t.Setenv("NDDSHOME", "")
 			t.Setenv("RTI_LICENSE_FILE", "")
-			install := Install{Path: writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion), Version: installerVersion}
+			install := Install{Path: writeSharedFixture(t, root, installerVersion), Version: installerVersion}
 			path := LicenseFilePath(install)
 			switch source {
 			case "NDDSHOME":
@@ -159,7 +159,7 @@ func TestManagedLicenseImportRequiresConfirmation(t *testing.T) {
 				t.Setenv("NDDSHOME", external)
 				path = filepath.Join(external, LicenseFileName)
 			case "previous-version":
-				path = filepath.Join(root, "7.6.0.1", platformDirectory(), "rti_connext_dds-7.6.0", LicenseFileName)
+				path = filepath.Join(root, "7.6.0.1", "abcdef123456", platformDirectory(), "rti_connext_dds-7.6.0", LicenseFileName)
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				t.Fatal(err)
@@ -245,7 +245,7 @@ func TestExternalLicenseImportDoesNotWriteThroughLinks(t *testing.T) {
 
 func TestEnvironmentLicensePrecedesInvalidNDDSHOME(t *testing.T) {
 	root := managedTestEnvironment(t)
-	dir := writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion)
+	dir := writeSharedFixture(t, root, installerVersion)
 	external := t.TempDir()
 	t.Setenv("NDDSHOME", external)
 	if err := os.Mkdir(filepath.Join(external, LicenseFileName), 0700); err != nil {
@@ -263,7 +263,7 @@ func TestEnvironmentLicensePrecedesInvalidNDDSHOME(t *testing.T) {
 
 func TestManagedValidationRequiresEveryTool(t *testing.T) {
 	root := managedTestEnvironment(t)
-	dir := writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion)
+	dir := writeSharedFixture(t, root, installerVersion)
 	if err := os.Remove(Executable(dir, "rtiddsspy")); err != nil {
 		t.Fatal(err)
 	}
@@ -398,14 +398,14 @@ func TestLicenseRepairRefusesSymlinkedStoreParent(t *testing.T) {
 	}
 	root := managedTestEnvironment(t)
 	canonical, _ := managedLicensePath()
-	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(filepath.Dir(canonical)), 0700); err != nil {
 		t.Fatal(err)
 	}
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Dir(canonical)); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteLicenseFile(Install{Path: filepath.Join(root, installerVersion, platformDirectory(), "rti_connext_dds-7.7.0")}, []byte(validTestConnextLicense), nil); err == nil {
+	if err := WriteLicenseFile(Install{Path: writeSharedFixture(t, root, installerVersion)}, []byte(validTestConnextLicense), nil); err == nil {
 		t.Fatal("followed symlinked license directory")
 	}
 	entries, _ := os.ReadDir(outside)
@@ -417,7 +417,8 @@ func TestLicenseRepairRefusesSymlinkedStoreParent(t *testing.T) {
 func TestInstallerCacheRejectsNonFileBeforeDownload(t *testing.T) {
 	managedTestEnvironment(t)
 	home, _ := UserHomeDir()
-	cachePath := filepath.Join(home, "Downloads", "installer.run")
+	digest := strings.Repeat("a", 64)
+	cachePath := filepath.Join(home, "Downloads", digest+"-installer.run")
 	if err := os.MkdirAll(cachePath, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +426,7 @@ func TestInstallerCacheRejectsNonFileBeforeDownload(t *testing.T) {
 		t.Fatal("download started despite unusable cache path")
 		return nil, nil
 	})}
-	if _, err := cachedInstaller(context.Background(), "https://example.invalid/installer.run", "unused", client, io.Discard); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+	if _, err := cachedInstaller(context.Background(), "https://example.invalid/installer.run", digest, client, io.Discard); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("expected cache path error, got %v", err)
 	}
 }

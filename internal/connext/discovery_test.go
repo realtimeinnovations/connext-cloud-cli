@@ -21,7 +21,7 @@ import (
 
 func TestTransparentManagedResolution(t *testing.T) {
 	root := managedTestEnvironment(t)
-	managed := writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion)
+	managed := writeSharedFixture(t, root, installerVersion)
 	for _, env := range []map[string]string{{}, {"CONNEXTDDS_DIR": "ignored"}, {"NDDSHOME": managed}, {"NDDSHOME": filepath.Join(filepath.Dir(managed), ".", filepath.Base(managed))}} {
 		var out bytes.Buffer
 		result, err := DiscoverInstall(env, DiscoveryOptions{HTTPClient: rejectDownloadClient(t), Confirmations: scriptedConfirmation("", &out)})
@@ -42,7 +42,7 @@ func TestNDDSHOMEConfirmation(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			root := managedTestEnvironment(t)
-			managed := writeManagedFixture(t, filepath.Join(root, installerVersion, platformDirectory()), installerVersion)
+			managed := writeSharedFixture(t, root, installerVersion)
 			custom := createConnextInstall(t, t.TempDir(), "7.7.0", "rtiroutingservice")
 			var out bytes.Buffer
 			result, err := DiscoverInstall(map[string]string{"NDDSHOME": custom}, DiscoveryOptions{HTTPClient: rejectDownloadClient(t), Confirmations: scriptedConfirmation(scenario.input, &out)})

@@ -32,6 +32,7 @@ type DiscoveryOptions struct {
 	HTTPClient             *http.Client
 	MinVersion             string
 	ExecutableName         string
+	RequiredTools          []string
 	CommandName            string
 	AcceptExternalNDDSHome bool
 	Confirmations          Confirmer
@@ -126,12 +127,22 @@ func ValidateInstall(path string, options DiscoveryOptions) (Install, error) {
 	}
 	version := VersionFromPath(filepath.Base(resolved))
 	// The directory name omits the patch version; metadata is authoritative.
-	if host, err := readInstallHost(resolved); err == nil && exactVersionRE.MatchString(host.Version) {
-		version = host.Version
+	if host, err := readInstallHost(resolved); err == nil {
+		if normalized, ok := normalizeHostVersion(host.Version); ok {
+			version = normalized
+		}
 	}
-	executable := Executable(resolved, options.ExecutableName)
-	if _, err := os.Stat(executable); err != nil {
-		return Install{}, common.UserError{Message: fmt.Sprintf("%s\n\nExpected executable not found:\n  %s\n\nSet NDDSHOME to your Connext installation and rerun:\n%s\n  rticloud %s", missingInstallTitle(options), executable, nddshomeSetCommand(options.MinVersion), options.CommandName)}
+	tools := options.RequiredTools
+	if len(tools) == 0 {
+		tools = []string{options.ExecutableName}
+	}
+	for _, tool := range tools {
+		executable := Executable(resolved, tool)
+		if _, err := os.Stat(executable); err != nil {
+			toolOpts := options
+			toolOpts.ExecutableName = tool
+			return Install{}, common.UserError{Message: fmt.Sprintf("%s\n\nExpected executable not found:\n  %s\n\nSet NDDSHOME to your Connext installation and rerun:\n%s\n  rticloud %s", missingInstallTitle(toolOpts), executable, nddshomeSetCommand(options.MinVersion), options.CommandName)}
+		}
 	}
 	if CompareVersion(version, options.MinVersion) < 0 {
 		return Install{}, common.UserError{Message: fmt.Sprintf("Found Connext Pro %s at %s.\nrticloud %s requires Connext Pro %s or newer.", version, resolved, options.CommandName, options.MinVersion)}
@@ -139,7 +150,7 @@ func ValidateInstall(path string, options DiscoveryOptions) (Install, error) {
 	return Install{Path: resolved, Version: version}, nil
 }
 
-// DiscoverInstall uses managed Connext unless the user confirms NDDSHOME.
+// DiscoverInstall uses the shared Connext runtime unless the user confirms an external NDDSHOME.
 func DiscoverInstall(env map[string]string, options DiscoveryOptions) (Install, error) {
 	options = normalizeOptions(options)
 	home := ""
@@ -149,34 +160,107 @@ func DiscoverInstall(env map[string]string, options DiscoveryOptions) (Install, 
 		home = env["NDDSHOME"]
 	}
 	if home != "" {
-		managed, err := ManagedInstallationPath()
-		// External installations remain usable on platforms without a bundled installer.
-		if err != nil || !sameInstallationPath(home, managed) {
-			useOverride := options.AcceptExternalNDDSHome
-			if !useOverride {
-				if options.Confirmations == nil {
-					return Install{}, common.UserError{Message: "NDDSHOME points to an external Connext installation. Run interactively to confirm it, unset NDDSHOME to use the rticloud-managed Connext installation, or use --skip-preflight to accept NDDSHOME."}
-				}
-				answer, err := options.Confirmations.Confirm(Confirmation{Message: fmt.Sprintf("NDDSHOME is set to %s.\n\nUse this installation instead of rticloud-managed Connext under your .rti directory?", home), DeclineLabel: UseManagedConnextLabel, AcceptLabel: UseNDDSHOMELabel})
-				if err != nil {
-					return Install{}, err
-				}
-				useOverride = answer
+		if inShared, err := pathWithinSharedStore(home); err == nil && inShared {
+			return resolveSharedNDDSHome(home, options)
+		}
+		useOverride := options.AcceptExternalNDDSHome
+		if !useOverride {
+			if options.Confirmations == nil {
+				return Install{}, common.UserError{Message: "NDDSHOME points to an external Connext installation. Run interactively to confirm it, unset NDDSHOME to use the shared Connext runtime, or use --skip-preflight to accept NDDSHOME."}
 			}
-			if useOverride {
-				install, err := ValidateInstall(home, options)
-				if err == nil {
-					install.Reason = "selected via $NDDSHOME"
-				}
-				return install, err
+			answer, err := options.Confirmations.Confirm(Confirmation{Message: fmt.Sprintf("NDDSHOME is set to %s.\n\nUse this installation instead of the shared Connext runtime under your .rti directory?", home), DeclineLabel: UseManagedConnextLabel, AcceptLabel: UseNDDSHOMELabel})
+			if err != nil {
+				return Install{}, err
 			}
+			useOverride = answer
+		}
+		if useOverride {
+			install, err := ValidateInstall(home, options)
+			if err == nil {
+				install.Reason = "selected via $NDDSHOME"
+			}
+			return install, err
 		}
 	}
-	return installManaged(options)
+	return selectOrInstallManaged(options)
+}
+
+func pathWithinSharedStore(target string) (bool, error) {
+	root, err := managedRoot()
+	if err != nil {
+		return false, err
+	}
+	canonical := func(value string) string {
+		absolute, err := filepath.Abs(value)
+		if err == nil {
+			value = absolute
+		}
+		if resolved, err := filepath.EvalSymlinks(value); err == nil {
+			value = resolved
+		}
+		return filepath.Clean(value)
+	}
+	cleanRoot := canonical(root)
+	cleanTarget := canonical(target)
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil {
+		return false, nil
+	}
+	if rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..") {
+		return true, nil
+	}
+	return false, nil
+}
+
+func resolveSharedNDDSHome(home string, options DiscoveryOptions) (Install, error) {
+	root, err := managedRoot()
+	if err != nil {
+		return Install{}, err
+	}
+	artifacts, err := trustedArtifacts(Platform())
+	if err != nil {
+		return Install{}, err
+	}
+	for _, artifact := range artifacts {
+		paths := artifact.sharedPaths(root)
+		if !sameInstallationPath(home, paths.Directory) {
+			continue
+		}
+		candidate := inspectSharedCandidate(root, artifact)
+		if candidate.State != CandidateReady {
+			if candidate.Err != nil {
+				return Install{}, candidate.Err
+			}
+			return Install{}, common.UserError{Message: fmt.Sprintf("Shared Connext runtime at %s is not ready.", home)}
+		}
+		if CompareVersion(artifact.version, options.MinVersion) < 0 {
+			return Install{}, &RequiredUpdateError{MinVersion: options.MinVersion, FoundVersion: artifact.version}
+		}
+		if !candidate.OwnedByCLI {
+			var adopted Install
+			lockErr := withInstallationLock(root, func() error {
+				rechecked := inspectSharedCandidate(root, artifact)
+				if rechecked.State != CandidateReady {
+					return fmt.Errorf("shared Connext runtime %s is no longer ready", artifact.version)
+				}
+				if err := adoptSharedInstallation(paths, CLIConsumerID); err != nil {
+					return err
+				}
+				adopted = rechecked.Install
+				return nil
+			})
+			if lockErr != nil {
+				return Install{}, lockErr
+			}
+			return adopted, nil
+		}
+		return candidate.Install, nil
+	}
+	return Install{}, common.UserError{Message: fmt.Sprintf("NDDSHOME points inside the shared RTI installation folder (%s), but does not match a trusted ready Connext runtime.", home)}
 }
 
 const (
-	UseManagedConnextLabel = "No, use rticloud-managed Connext [recommended]"
+	UseManagedConnextLabel = "No, use shared Connext runtime [recommended]"
 	UseNDDSHOMELabel       = "Yes, use NDDSHOME"
 )
 
@@ -230,7 +314,7 @@ func uniqueDownloadPath(targetPath string) string {
 }
 
 func downloadFile(url string, targetPath string) error {
-	return downloadFileWithDescription(url, targetPath, "Connext Professional")
+	return downloadFileWithDescription(url, targetPath, "Connext runtime")
 }
 
 func downloadFileWithDescription(url string, targetPath string, description string) error {

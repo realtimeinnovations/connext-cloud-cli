@@ -75,12 +75,15 @@ func writeLicenseFile(install Install, content []byte, confirm Confirmer, source
 	managed := IsManagedInstallation(install)
 	target := LicenseFilePath(install)
 	if managed {
-		var err error
+		rti, err := rtiRoot()
+		if err != nil {
+			return false, err
+		}
 		target, err = managedLicensePath()
 		if err != nil {
 			return false, err
 		}
-		if err := safeManagedPath(filepath.Dir(filepath.Dir(filepath.Dir(target))), filepath.Dir(target)); err != nil {
+		if err := safeManagedPath(rti, filepath.Dir(target)); err != nil {
 			return false, err
 		}
 	} else if info, err := os.Lstat(target); err == nil && !info.Mode().IsRegular() {
