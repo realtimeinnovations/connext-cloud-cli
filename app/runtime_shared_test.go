@@ -167,6 +167,46 @@ func TestUpdateCheckReportsRuntimeStatusOnDevBuildAndRemoteFailure(t *testing.T)
 	})
 }
 
+func TestUpdateCheckExplainsBlockedOwnershipRepair(t *testing.T) {
+	connexttest.Home(t)
+	dir := connexttest.Seed(t, "7.7.0.2", "rticloud")
+	path := filepath.Join(filepath.Dir(dir), internalconnext.InstallationOwnershipFile)
+	setupWrite(t, path, "{broken")
+	for _, fallback := range []bool{false, true} {
+		if fallback {
+			connexttest.Seed(t, "7.7.0.1", "rticloud")
+		}
+		var out bytes.Buffer
+		printRuntimeUpdateCheck(&out, "7.7.0.1")
+		got := out.String()
+		if !strings.Contains(got, path) || !strings.Contains(got, "RTI Support") || strings.Contains(got, "rticloud runtime update") {
+			t.Fatalf("fallback=%v: unexpected recovery advice: %s", fallback, got)
+		}
+	}
+}
+
+func TestUpdateCheckDistinguishesMissingOwnershipFromMissingTool(t *testing.T) {
+	connexttest.Home(t)
+	dir := connexttest.Seed(t, "7.7.0.2", "rticloud")
+	if err := os.Remove(internalconnext.Executable(dir, "rtiddsspy")); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	printRuntimeUpdateCheck(&out, "7.7.0.1")
+	if !strings.Contains(out.String(), "Run rticloud runtime update") {
+		t.Fatalf("expected repair for missing launcher: %s", out.String())
+	}
+	path := filepath.Join(filepath.Dir(dir), internalconnext.InstallationOwnershipFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	printRuntimeUpdateCheck(&out, "7.7.0.1")
+	if !strings.Contains(out.String(), path) || strings.Contains(out.String(), "rticloud runtime update") {
+		t.Fatalf("expected recovery advice for missing ownership: %s", out.String())
+	}
+}
+
 func TestNonInteractiveRequiredUpdateBlockedEvenWithSkipPreflight(t *testing.T) {
 	home := connexttest.Home(t)
 	workDir := t.TempDir()

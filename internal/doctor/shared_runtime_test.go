@@ -83,6 +83,38 @@ func TestDoctorBeforeAfterHealthy7701WithBroken7702(t *testing.T) {
 	}
 }
 
+func TestDoctorExplainsBlockedOwnershipRepair(t *testing.T) {
+	o, home, target := fixture(t)
+	path := filepath.Join(filepath.Dir(target.Path), connext.InstallationOwnershipFile)
+	writeFile(t, path, "{broken")
+	for _, fallback := range []bool{false, true} {
+		want := CheckFail
+		if fallback {
+			connexttest.Seed(t, "7.7.0.1", "rticloud")
+			want = CheckWarn
+		}
+		before := snapshot(t, home)
+		report := Run(context.Background(), o)
+		c := check(t, report, "managed_connext")
+		if c.Status != want || c.RequiredAction != "recover_connext_ownership" || !strings.Contains(c.NextStep, "RTI Support") {
+			t.Fatalf("fallback=%v: unexpected check: %+v", fallback, c)
+		}
+		if fallback && (!strings.Contains(c.Message, "7.7.0.1") || check(t, report, "spy_tool").Status != CheckPass) {
+			t.Fatal("expected doctor to keep checking the healthy fallback")
+		}
+		var out bytes.Buffer
+		if err := report.Write(&out, "text"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), path) || strings.Contains(out.String(), "rticloud runtime update") {
+			t.Fatalf("unexpected recovery guidance: %s", out.String())
+		}
+		if !reflect.DeepEqual(before, snapshot(t, home)) {
+			t.Fatal("doctor changed the installation")
+		}
+	}
+}
+
 func TestDoctorBeforeAfterDamaged7701ReportsDamage(t *testing.T) {
 	o, _, install7702 := fixture(t)
 	if err := os.RemoveAll(filepath.Dir(filepath.Dir(install7702.Path))); err != nil {

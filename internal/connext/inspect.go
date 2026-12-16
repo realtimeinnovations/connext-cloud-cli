@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -41,6 +42,7 @@ type SharedCandidateInspection struct {
 	MissingTool    string
 	Problem        string
 	Err            error
+	ownershipHint  string
 }
 
 type SharedRuntimeStatus struct {
@@ -57,6 +59,16 @@ type SharedRuntimeStatus struct {
 	DamagedErr        error
 	FoundIncompatible string
 	Candidates        []SharedCandidateInspection
+}
+
+// Only the pinned build's ownership can block an update. A damaged older
+// build can be left in place while the pinned build is installed separately.
+func (s SharedRuntimeStatus) TargetOwnershipIssue() (path, hint string) {
+	if len(s.Candidates) == 0 || s.Candidates[0].ownershipHint == "" {
+		return "", ""
+	}
+	target := s.Candidates[0]
+	return filepath.Join(target.Paths.Prefix, InstallationOwnershipFile), target.ownershipHint
 }
 
 var managedRequiredTools = []string{"rtiroutingservice", "rticollectorservicelite", "rtiddsspy"}
@@ -98,6 +110,7 @@ func InspectSharedRuntime(minVersion string) (SharedRuntimeStatus, error) {
 	for _, artifact := range artifacts {
 		status.Candidates = append(status.Candidates, inspectSharedCandidate(root, artifact))
 	}
+	status.TargetProblem = status.Candidates[0].Problem
 
 	// Selection order:
 	// 1. Newest ready CLI-owned build meeting minVersion.
@@ -126,10 +139,6 @@ func InspectSharedRuntime(minVersion string) (SharedRuntimeStatus, error) {
 		status.SelectedOwned = selected.OwnedByCLI
 		if CompareVersion(selected.Artifact.version, pinned.version) < 0 {
 			status.UpdateKind = RuntimeUpdateRecommended
-			// Surface why the pinned target was skipped if it exists in a damaged/incomplete state.
-			if len(status.Candidates) > 0 && status.Candidates[0].State != CandidateAbsent && status.Candidates[0].State != CandidateReady {
-				status.TargetProblem = status.Candidates[0].Problem
-			}
 		} else {
 			status.UpdateKind = RuntimeUpdateNone
 		}
@@ -202,33 +211,25 @@ func inspectSharedCandidate(root string, artifact installerArtifact) SharedCandi
 	}
 
 	ownership, err := readInstallationOwnership(paths.Prefix)
+	if err == nil && ownership == nil {
+		entries, readErr := os.ReadDir(paths.Prefix)
+		if os.IsNotExist(readErr) || (readErr == nil && len(entries) == 0) {
+			result.State = CandidateAbsent
+			return result
+		}
+		err = readErr
+		if err == nil {
+			err = fmt.Errorf("missing ownership metadata at %s", paths.Prefix)
+		}
+	}
 	if err != nil {
 		result.State = CandidateDamaged
 		result.Err = err
 		result.Problem = fmt.Sprintf("Found %s, but its installation metadata is invalid.", artifact.version)
-		return result
-	}
-
-	if ownership == nil {
-		// Check whether the prefix or install directory has unowned files.
-		if _, statErr := os.Lstat(paths.Directory); statErr == nil {
-			result.State = CandidateDamaged
-			result.Err = fmt.Errorf("missing ownership metadata at %s", paths.Prefix)
-			result.Problem = fmt.Sprintf("Found %s, but its installation metadata is invalid.", artifact.version)
-			return result
-		} else if statErr != nil && !os.IsNotExist(statErr) {
-			result.State = CandidateDamaged
-			result.Err = statErr
-			result.Problem = fmt.Sprintf("Found %s, but its installation metadata is invalid.", artifact.version)
-			return result
+		result.ownershipHint = "Restore installation.json only from a backup that reflects current owners and sessions. Otherwise, contact RTI Support."
+		if os.IsPermission(err) {
+			result.ownershipHint = "Check access to installation.json or contact RTI Support."
 		}
-		if entries, readErr := os.ReadDir(paths.Prefix); readErr == nil && len(entries) > 0 {
-			result.State = CandidateDamaged
-			result.Err = fmt.Errorf("missing ownership metadata at %s", paths.Prefix)
-			result.Problem = fmt.Sprintf("Found %s, but its installation metadata is invalid.", artifact.version)
-			return result
-		}
-		result.State = CandidateAbsent
 		return result
 	}
 
@@ -240,6 +241,7 @@ func inspectSharedCandidate(root string, artifact installerArtifact) SharedCandi
 		result.State = CandidateDamaged
 		result.Err = ErrShortHashCollision
 		result.Problem = fmt.Sprintf("Found %s, but its installation checksum does not match.", artifact.version)
+		result.ownershipHint = "Leave installation.json unchanged and contact RTI Support."
 		return result
 	}
 

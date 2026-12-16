@@ -210,6 +210,10 @@ func printRuntimeUpdateCheck(out io.Writer, minVersion string) {
 	if err != nil {
 		return
 	}
+	if path, hint := status.TargetOwnershipIssue(); path != "" {
+		_, _ = fmt.Fprintf(out, "%s\n%s\n%s\n", status.TargetProblem, path, hint)
+		return
+	}
 	switch {
 	case status.UpdateKind == internalconnext.RuntimeUpdateRequired:
 		_, _ = fmt.Fprintf(out, "Connext runtime %s or later is required.\n", status.MinVersion)

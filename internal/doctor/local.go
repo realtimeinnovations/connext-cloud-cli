@@ -28,6 +28,7 @@ var doctorMinConnextVersion = func() string {
 func localChecks(r *Report, options Options) {
 	minVersion := doctorMinConnextVersion()
 	status, err := connext.InspectSharedRuntime(minVersion)
+	ownershipPath, ownershipHint := status.TargetOwnershipIssue()
 	c := Check{ID: "managed_connext", Label: "Connext runtime", Status: CheckPass}
 
 	var usable *connext.Install
@@ -35,6 +36,16 @@ func localChecks(r *Report, options Options) {
 	case err != nil:
 		c.Status, c.Code, c.Message = CheckWarn, "MANAGED_UNAVAILABLE", "Shared Connext runtime is unavailable for this platform or home directory"
 		c.Details = append(c.Details, detail("Optional setup", "Gateway/Spy can use an external Connext installation selected interactively."))
+	case ownershipPath != "":
+		c.Status, c.Code, c.Message = CheckFail, "CONNEXT_INVALID", status.TargetProblem
+		if status.Selected != nil {
+			usable = status.Selected
+			c.Status, c.Code = CheckWarn, "CONNEXT_UPDATE_AVAILABLE"
+			c.Message = fmt.Sprintf("%s installed. Update to %s blocked.", usable.Version, status.TargetVersion)
+			c.Details = append(c.Details, detail("Location", usable.Path), detail("Update status", status.TargetProblem))
+		}
+		c.Details = append(c.Details, detail("Ownership file", ownershipPath))
+		c.RequiredAction, c.NextStep = "recover_connext_ownership", ownershipHint
 	case status.UpdateKind == connext.RuntimeUpdateRequired:
 		c.Status, c.Code = CheckFail, "CONNEXT_UPDATE_REQUIRED"
 		if status.FoundIncompatible != "" {
