@@ -9,12 +9,19 @@
 package connext
 
 import (
+	"context"
 	"io"
 	"os/exec"
 	"sync"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 )
+
+func InstallerHelper([]string) (int, bool) { return 0, false }
+
+func retryElevatedInstaller(_ context.Context, _, _ string, _, _ io.Writer, cause error) error {
+	return cause
+}
 
 type supervisedInstaller struct {
 	cmd *exec.Cmd

@@ -262,6 +262,10 @@ func runManagedInstaller(installer, prefix string, log io.Writer) error {
 	return runManagedInstallerContext(context.Background(), installer, prefix, log, io.Discard)
 }
 
+func windowsInstallerArgs(prefix string) []string {
+	return []string{"--allow_unattended", "true", "--mode", "unattended", "--unattendedmodeui", "minimalWithDialogs", "--prefix", prefix, "--disable_copy_examples", "true"}
+}
+
 func runManagedInstallerContext(ctx context.Context, installer, prefix string, log, out io.Writer) (result error) {
 	before := snapshotInstallerLogs(os.TempDir())
 	defer appendInstallerLogs(log, os.TempDir(), before)
@@ -272,9 +276,12 @@ func runManagedInstallerContext(ctx context.Context, installer, prefix string, l
 	var respond func(string) string = interaction.onOutput
 	switch platform {
 	case "windows":
-		args = []string{"--allow_unattended", "true", "--mode", "unattended", "--unattendedmodeui", "minimalWithDialogs", "--prefix", prefix, "--disable_copy_examples", "true"}
-		respond = nil
 		fmt.Fprintln(out, "Installing Connext runtime...")
+		err := runInstallerCommand(ctx, installer, windowsInstallerArgs(prefix), log, log, nil)
+		if err != nil {
+			return retryElevatedInstaller(ctx, installer, prefix, log, out, err)
+		}
+		return nil
 	case "linux":
 		if err := os.Chmod(installer, 0o700); err != nil {
 			return err
