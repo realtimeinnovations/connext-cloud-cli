@@ -150,31 +150,41 @@ func ValidateInstall(path string, options DiscoveryOptions) (Install, error) {
 	return Install{Path: resolved, Version: version}, nil
 }
 
-// ValidateRuntimeForLaunch rechecks the selection under the shared runtime-use
-// lock. An uninstall after discovery can release our ownership while another
-// consumer keeps the executables in place. Never reclaim ownership here.
-func ValidateRuntimeForLaunch(install Install, options DiscoveryOptions) error {
+// LockRuntimeForLaunch validates external installs without taking a lock.
+// Shared installs must still be ready and CLI-owned after acquiring the lock.
+func LockRuntimeForLaunch(install Install, options DiscoveryOptions) (*RuntimeUseLock, error) {
 	shared, err := pathWithinSharedStore(install.Path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if shared {
-		root, err := managedRoot()
-		if err != nil {
-			return err
-		}
-		goos, arch := Platform()
-		artifact, err := trustedArtifactForVersion(goos, arch, install.Version)
-		if err != nil {
-			return err
-		}
-		candidate := inspectSharedCandidate(root, artifact)
-		if candidate.State != CandidateReady || !candidate.OwnedByCLI || !sameInstallationPath(install.Path, candidate.Paths.Directory) {
-			return common.UserError{Message: "The Connext runtime changed during startup. Run the command again."}
-		}
+	if !shared {
+		_, err := ValidateInstall(install.Path, options)
+		return nil, err
 	}
-	_, err = ValidateInstall(install.Path, options)
-	return err
+	root, err := managedRoot()
+	if err != nil {
+		return nil, err
+	}
+	goos, arch := Platform()
+	artifact, err := trustedArtifactForVersion(goos, arch, install.Version)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := AcquireRuntimeUseShared()
+	if err != nil {
+		return nil, err
+	}
+	// An uninstall can release our ownership while another consumer keeps the files.
+	candidate := inspectSharedCandidate(root, artifact)
+	if candidate.State != CandidateReady || !candidate.OwnedByCLI || !sameInstallationPath(install.Path, candidate.Paths.Directory) {
+		_ = lock.Release()
+		return nil, common.UserError{Message: "The Connext runtime changed during startup. Run the command again."}
+	}
+	if _, err := ValidateInstall(install.Path, options); err != nil {
+		_ = lock.Release()
+		return nil, err
+	}
+	return lock, nil
 }
 
 // DiscoverInstall uses the shared Connext runtime unless the user confirms an external NDDSHOME.

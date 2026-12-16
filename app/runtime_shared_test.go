@@ -29,6 +29,44 @@ func newTestUpdater(version string) *update.Manager {
 	return mgr
 }
 
+func TestExternalLaunchDoesNotNeedWritableRuntimeStore(t *testing.T) {
+	home := connexttest.Home(t)
+	// A regular file blocks lock creation even when tests run with elevated privileges.
+	setupWrite(t, filepath.Join(home, ".rti", "rticloud"), "unavailable")
+	dir := filepath.Join(t.TempDir(), "rti_connext_dds-7.7.0.2")
+	t.Setenv("NDDSHOME", dir)
+	for _, tool := range []string{"rtiddsspy", "rtiroutingservice"} {
+		setupWrite(t, internalconnext.Executable(dir, tool), "launcher")
+		options := internalconnext.DiscoveryOptions{ExecutableName: tool, MinVersion: "7.7.0.1"}
+		install, lock, err := resolveAndLockRuntimeConnext(nil, true, true, nil, options)
+		defer lock.Release()
+		if err != nil || install.Path != dir || lock != nil {
+			t.Fatalf("%s: install=%+v lock=%v err=%v", tool, install, lock, err)
+		}
+	}
+}
+
+func TestSharedRuntimeAliasStillLocksDuringLaunch(t *testing.T) {
+	connexttest.Home(t)
+	dir := connexttest.Seed(t, "7.7.0.2", "rticloud")
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skipf("cannot create directory symlink: %v", err)
+	}
+	values := map[string]any{"runtime": map[string]any{"connext_home": alias}}
+	options := internalconnext.DiscoveryOptions{ExecutableName: "rtiddsspy", MinVersion: "7.7.0.1"}
+	_, lock, err := resolveAndLockRuntimeConnext(values, false, true, nil, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	exclusive, err := internalconnext.TryAcquireRuntimeUseExclusive()
+	defer exclusive.Release()
+	if !errors.Is(err, internalconnext.ErrRuntimeInUse) {
+		t.Fatalf("shared runtime alias should block maintenance, got %v", err)
+	}
+}
+
 func TestLaunchRejectsRuntimeReleasedAfterSetup(t *testing.T) {
 	connexttest.Home(t)
 
