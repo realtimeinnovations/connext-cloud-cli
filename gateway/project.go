@@ -564,6 +564,8 @@ func (app *GatewayApp) RunCollectorServiceWithOptions(config map[string]any, con
 		"collector_pid":   cmd.Process.Pid,
 		"started_at":      app.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		terminal.KillProcess(cmd.Process)
+		_ = cmd.Wait()
 		return 0, err
 	}
 	collectorLines := make(chan string, 128)
@@ -739,6 +741,8 @@ func (app *GatewayApp) RunRoutingServiceWithOptions(config map[string]any, conne
 		"started_at":      app.Now().UTC().Format(time.RFC3339),
 		"collector_pid":   collectorPID,
 	}); err != nil {
+		terminal.KillProcess(cmd.Process)
+		_ = cmd.Wait()
 		return 0, err
 	}
 	routingLines := make(chan string, 128)

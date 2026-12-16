@@ -504,6 +504,8 @@ func (app *App) RunWithOptions(config map[string]any, connext ConnextInstall, da
 		"spy_pid":         cmd.Process.Pid,
 		"started_at":      app.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		terminal.KillProcess(cmd.Process)
+		_ = cmd.Wait()
 		return 0, err
 	}
 	spyLines := make(chan string, 128)

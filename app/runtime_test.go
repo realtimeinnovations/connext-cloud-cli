@@ -14,8 +14,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/auth"
 	"github.com/realtimeinnovations/connext-cloud-cli/commands"
@@ -26,6 +28,7 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/edgestore"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/httputil"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/prompt"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/update"
 	"github.com/realtimeinnovations/connext-cloud-cli/spy"
 )
@@ -33,6 +36,73 @@ import (
 const runtimeValidConnextLicense = "FEATURE RTIPRO RTI 4. permanent 0 SIGN=TEST_ONLY\n" +
 	"FEATURE RTISECURITY RTI 5. permanent 0 SIGN=TEST_ONLY\n" +
 	"FEATURE RTIRWT RTI 6. permanent 0 SIGN=TEST_ONLY\n"
+
+func TestRuntimeWriteFailureStopsWorker(t *testing.T) {
+	if !terminal.SupportsPTY() {
+		t.Skip("uses Unix shell workers")
+	}
+	for _, tool := range []string{"rtiddsspy", "rtiroutingservice", "rticollectorservicelite"} {
+		t.Run(tool, func(t *testing.T) {
+			dir := t.TempDir()
+			install := internalconnext.Install{Path: dir, Version: "7.7.0.2"}
+			setupWrite(t, internalconnext.Executable(dir, tool), "#!/bin/sh\necho $$ > worker.pid\nexec sleep 10\n")
+			gw := gateway.NewGatewayApp(dir, io.Discard)
+			sp := spy.NewApp(dir, io.Discard)
+			gw.CollectorDiscoverySupportFunc = func(string) bool { return false }
+			config := map[string]any{"templates": map[string]any{"app": "demo", "gateway": "demo", "collector": "demo"}}
+			var run func() (int, error)
+			var workDir, state string
+			switch tool {
+			case "rtiddsspy":
+				workDir, state = sp.AppDir(), sp.RuntimePath()
+				setupWrite(t, filepath.Join(workDir, "generated", "demo.qos.xml"), `<qos_library name="lib"><qos_profile name="demo"/></qos_library>`)
+				run = func() (int, error) { return sp.Run(config, install, false) }
+			case "rtiroutingservice":
+				workDir, state = gw.RoutingDir(), gw.RuntimePath()
+				run = func() (int, error) { return gw.RunRoutingService(config, install, 0, false, false) }
+			case "rticollectorservicelite":
+				workDir, state = gw.CollectorDir(), gw.RuntimePath()
+				run = func() (int, error) { return gw.RunCollectorService(config, install, false) }
+			}
+			// A directory at runtime.json makes the write fail even as root.
+			for _, path := range []string{workDir, state} {
+				if err := os.MkdirAll(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Synchronize at started_at so even a fast failure leaves a PID to check.
+			var pid int
+			gw.Now = func() time.Time {
+				for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+					data, _ := os.ReadFile(filepath.Join(workDir, "worker.pid"))
+					if pid, _ = strconv.Atoi(strings.TrimSpace(string(data))); pid > 0 {
+						return time.Now()
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				t.Fatal("worker did not report its PID")
+				return time.Time{}
+			}
+			sp.Now = gw.Now
+			_, err := run()
+			if pid <= 0 {
+				t.Fatalf("worker did not start, got %v", err)
+			}
+			if terminal.ProcessRunning(pid) {
+				if p, findErr := os.FindProcess(pid); findErr == nil {
+					_ = p.Kill()
+					_, _ = p.Wait()
+				}
+				t.Errorf("worker %d still present after launch returned", pid)
+			}
+			var pathErr *os.PathError
+			if !errors.As(err, &pathErr) || pathErr.Path != state {
+				t.Fatalf("expected runtime state write error, got %v", err)
+			}
+		})
+	}
+}
 
 func TestRunUpdateRequiresManager(t *testing.T) {
 	for _, runtime := range []*Runtime{nil, {}} {
