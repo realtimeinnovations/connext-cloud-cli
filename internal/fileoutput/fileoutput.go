@@ -62,12 +62,35 @@ func absolutePath(path string) (string, error) {
 	return path, nil
 }
 
+// On Unix, follow links through the last ".." before Abs cleans the path.
+// Only the suffix after that point can contain missing output directories.
+// Windows applies lexical normalization before following directory links.
+func selectedPath(path string) (string, error) {
+	if runtime.GOOS != "windows" && strings.Contains(path, "..") {
+		if !filepath.IsAbs(path) {
+			wd, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			path = wd + "/" + path
+		}
+		if prefix, suffix, ok := strings.CutLast(path+"/", "/../"); ok {
+			base, err := filepath.EvalSymlinks(prefix + "/..")
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(base, suffix), nil
+		}
+	}
+	return absolutePath(path)
+}
+
 // ResolveDirectory resolves links in a user-selected base directory, including
 // its ancestors. Missing trailing directories are preserved without creating them.
 // Call this before joining generated paths, never on generated subdirectories:
 // writers must still reject links below the selected base.
 func ResolveDirectory(path string) (string, error) {
-	absolute, err := absolutePath(path)
+	absolute, err := selectedPath(path)
 	if err != nil {
 		return "", err
 	}
@@ -100,7 +123,7 @@ func ResolveDirectory(path string) (string, error) {
 // ResolveFile resolves the parent of an explicitly selected output file, while
 // leaving the file itself subject to strict validation (including link rejection).
 func ResolveFile(path string) (string, error) {
-	path, err := absolutePath(path)
+	path, err := selectedPath(path)
 	if err != nil {
 		return "", err
 	}

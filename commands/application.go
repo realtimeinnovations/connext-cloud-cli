@@ -9,6 +9,7 @@ package commands
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -322,7 +323,7 @@ func (runner *Runner) DownloadApplication(name string, appName string, options A
 	if options.ConfigOutput != "" {
 		options.ConfigOutput, err = fileoutput.ResolveFile(options.ConfigOutput)
 	} else {
-		options.TargetDir, err = fileoutput.ResolveDirectory(filepath.Clean(options.TargetDir))
+		options.TargetDir, err = fileoutput.ResolveDirectory(cmp.Or(options.TargetDir, "."))
 	}
 	if err != nil {
 		return err
@@ -598,11 +599,7 @@ func (runner *Runner) RegisterAppClientWithOptions(name, appName, clientID strin
 		return err
 	}
 	destination := name + "-" + appName + "-" + clientID
-	root := "."
-	if options.TargetDir != "" {
-		root = filepath.Clean(options.TargetDir)
-	}
-	root, err := fileoutput.ResolveDirectory(root)
+	root, err := fileoutput.ResolveDirectory(cmp.Or(options.TargetDir, "."))
 	if err != nil {
 		return err
 	}

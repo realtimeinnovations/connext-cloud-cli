@@ -365,11 +365,13 @@ func (runner *Runner) GetLicense(expirationDays *int, output string) error {
 	if err := runner.writeOutputFile(resolved, body, false); err != nil {
 		return err
 	}
-	absolutePath, err := filepath.Abs(output)
-	if err != nil {
-		return err
+	// Preserve the user's absolute path spelling unless cleaning it could
+	// change the destination (for example, link/../license.dat).
+	artifact := resolved
+	if filepath.IsAbs(output) && filepath.Clean(output) == output {
+		artifact = output
 	}
-	return runner.mutationResult(map[string]any{"artifact_path": absolutePath, "status": "saved"}, "License saved to "+output)
+	return runner.mutationResult(map[string]any{"artifact_path": artifact, "status": "saved"}, "License saved to "+output)
 }
 
 func (runner *Runner) DownloadLicense(expirationDays *int) ([]byte, error) {

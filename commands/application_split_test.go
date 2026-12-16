@@ -216,10 +216,17 @@ func TestApplicationDownloadRoutesAcceptSelectedBaseSymlinks(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			outside := t.TempDir()
 			link := filepath.Join(t.TempDir(), "link")
-			if err := os.Symlink(outside, link); err != nil {
+			base, target := outside, filepath.Join(link, "new", "bundle")
+			if route == "zip" && runtime.GOOS != "windows" {
+				base = filepath.Join(outside, "project")
+				if err := os.Mkdir(base, 0700); err != nil {
+					t.Fatal(err)
+				}
+				target = link + "/../new/bundle"
+			}
+			if err := os.Symlink(base, link); err != nil {
 				t.Skipf("symlinks unavailable: %v", err)
 			}
-			target := filepath.Join(link, "new", "bundle")
 			options := ApplicationDownloadOptions{TargetDir: target, ForceOverwrite: true}
 			api := splitAPI()
 			switch route {
