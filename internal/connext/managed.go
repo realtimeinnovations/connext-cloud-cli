@@ -630,16 +630,9 @@ func prefixNeedsExclusiveUseLock(paths sharedInstallationPaths) (bool, error) {
 func releasePreviousRuntimes(root string, targets []sharedInstallationPaths, out io.Writer, duringSelection bool) {
 	useLock, err := TryAcquireRuntimeUseExclusive()
 	if errors.Is(err, ErrRuntimeInUse) {
-		var useErr *RuntimeUseLockError
-		lockPath := ""
-		if errors.As(err, &useErr) {
-			lockPath = useErr.Path
-		}
+		fmt.Fprintln(out, err)
 		for _, target := range targets {
-			fmt.Fprintf(out, "Kept Connext runtime %s. %s, then run rticloud runtime uninstall %s.\n", target.Version, runtimeUseHint, target.Version)
-		}
-		if lockPath != "" {
-			fmt.Fprintf(out, "Lock file: %s\n", lockPath)
+			fmt.Fprintf(out, "Kept Connext runtime %s. To remove it, run rticloud runtime uninstall %s.\n", target.Version, target.Version)
 		}
 		return
 	}

@@ -322,7 +322,7 @@ func TestConcurrentRuntimeUseLockDefersUpdateCleanupAndBlocksUninstall(t *testin
 	})
 
 	// Uninstall while in use must fail without touching files.
-	if err := UninstallSharedRuntime("7.7.0.1", io.Discard); err == nil || !strings.Contains(err.Error(), "Gateway") || !strings.Contains(err.Error(), "Spy") {
+	if err := UninstallSharedRuntime("7.7.0.1", io.Discard); err == nil || !strings.Contains(err.Error(), "another rticloud command") {
 		t.Fatalf("expected active-use error on uninstall, got %v", err)
 	}
 	if _, err := os.Stat(prevDir); err != nil {
@@ -760,8 +760,9 @@ func TestRepairAndUninstallBlockedByRuntimeUseLockShowLockPath(t *testing.T) {
 	cleanupOut.Reset()
 	releasePreviousRuntimes(root, []sharedInstallationPaths{paths}, &cleanupOut, false)
 	_ = repairLock.Release()
-	if err == nil || !strings.Contains(err.Error(), "maintenance") || !strings.Contains(cleanupOut.String(), "maintenance") {
-		t.Fatalf("expected maintenance guidance during repair, got uninstall=%v cleanup=%q", err, cleanupOut.String())
+	want := "Connext runtime is in use by another rticloud command.\nLock file: " + lockPath
+	if err == nil || err.Error() != want || !strings.Contains(cleanupOut.String(), want) {
+		t.Fatalf("expected the same lock message during repair, got uninstall=%v cleanup=%q", err, cleanupOut.String())
 	}
 
 	// Previous-runtime cleanup encountering a held .installation-lock preserves its path and recovery hint.

@@ -26,12 +26,11 @@ const (
 	InstallationOwnershipFile = "installation.json"
 	InstallationLockDirName   = ".installation-lock"
 	runtimeUseLockFileName    = ".runtime-use.lock"
-	runtimeUseHint            = "Wait for maintenance to finish or stop any running Gateway or Spy commands"
 	maxSafeJSONInteger        = int64(9007199254740991)
 )
 
 var (
-	ErrRuntimeInUse               = errors.New("The Connext runtime is busy")
+	ErrRuntimeInUse               = errors.New("Connext runtime is in use by another rticloud command")
 	ErrUncertainInstallerShutdown = errors.New("installer process shutdown could not be verified")
 	ErrShortHashCollision         = errors.New("shared installation checksum does not match its ownership metadata")
 	sha256LowerRE                 = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -79,7 +78,7 @@ type RuntimeUseLockError struct {
 }
 
 func (e *RuntimeUseLockError) Error() string {
-	return fmt.Sprintf("%s. %s, then retry.\nLock file: %s", ErrRuntimeInUse, runtimeUseHint, e.Path)
+	return fmt.Sprintf("%s.\nLock file: %s", ErrRuntimeInUse, e.Path)
 }
 
 func (e *RuntimeUseLockError) Unwrap() error {
