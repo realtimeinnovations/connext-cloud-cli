@@ -168,6 +168,37 @@ func TestStudioBidirectionalReuseAndAdoptionClearsPendingRemoval(t *testing.T) {
 	}
 }
 
+func TestLaunchWithoutHomeRequiresExplicitExternalSelection(t *testing.T) {
+	root := managedTestEnvironment(t)
+	sharedDir := writeSharedFixture(t, root, installerVersion)
+	options := DiscoveryOptions{AcceptExternalNDDSHome: true, ExecutableName: "rtiddsspy"}
+	shared, err := DiscoverInstall(map[string]string{"NDDSHOME": sharedDir}, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a Linux service without HOME. A previously selected shared
+	// runtime must still require ownership verification.
+	noHome := errors.New("HOME is not defined")
+	UserHomeDir = func() (string, error) { return "", noHome }
+	if lock, err := LockRuntimeForLaunch(shared, options); lock != nil || !errors.Is(err, noHome) {
+		t.Fatalf("shared launch: lock=%v err=%v", lock, err)
+	}
+	dir := createConnextInstall(t, t.TempDir(), installerVersion, "rtiddsspy")
+	external, err := DiscoverInstall(map[string]string{"NDDSHOME": dir}, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := LockRuntimeForLaunch(external, options); lock != nil || err != nil {
+		t.Fatalf("external launch: lock=%v err=%v", lock, err)
+	}
+	if err := os.Remove(Executable(dir, "rtiddsspy")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LockRuntimeForLaunch(external, options); err == nil || !strings.Contains(err.Error(), "Expected executable not found") {
+		t.Fatalf("missing external launcher: %v", err)
+	}
+}
+
 func TestSharedNDDSHomeResolvesLinkBeforeParent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows normalizes .. before following directory links")

@@ -25,6 +25,8 @@ type Install struct {
 	Path    string
 	Version string
 	Reason  string
+
+	externalNDDSHome bool // Set only by discovery after accepting an external override.
 }
 
 type DiscoveryOptions struct {
@@ -155,7 +157,9 @@ func ValidateInstall(path string, options DiscoveryOptions) (Install, error) {
 // Shared installs must still be ready and CLI-owned after acquiring the lock.
 func LockRuntimeForLaunch(install Install, options DiscoveryOptions) (*RuntimeUseLock, error) {
 	shared, err := pathWithinSharedStore(install.Path)
-	if err != nil {
+	// A service without HOME can still run an explicitly selected external
+	// installation. Never infer external selection from a lookup failure alone.
+	if err != nil && !install.externalNDDSHome {
 		return nil, err
 	}
 	if !shared {
@@ -223,6 +227,7 @@ func DiscoverInstall(env map[string]string, options DiscoveryOptions) (Install, 
 			install, err := ValidateInstall(resolved, options)
 			if err == nil {
 				install.Reason = "selected via $NDDSHOME"
+				install.externalNDDSHome = true
 			}
 			return install, err
 		}
