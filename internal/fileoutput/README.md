@@ -44,11 +44,13 @@ all output, and preflight credential destinations before registration.
 `common.DecodeSecureFiles` validates all server filenames and decodes the whole
 response before saving it.
 
-Specialized operations retain their publication contracts: installer locking
-keeps its inode, migration uses no-clobber publication, downloads verify their
-digest, license import and repair retain verified atomic replacement, and the
-updater uses exclusive staging plus rollback. They use shared path validation for their destinations or,
-for explicit license repair, their parent directories.
+Specialized operations validate their destinations before publishing. The
+runtime use lock keeps its inode, and the shared installation lock uses
+exclusive directory creation. Ownership metadata and verified, digest-keyed
+installers use atomic replacement. License import and repair retain verified
+atomic replacement, with parent directory validation for explicit repair.
+Migration preserves existing files, and the updater uses exclusive staging
+and rollback.
 
 These checks are path-based, not a sandbox against concurrent ancestor swaps.
 Preflight does not guarantee a later write will succeed. Multiple file writes

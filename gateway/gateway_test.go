@@ -496,7 +496,7 @@ func TestValidateConnextRejectsOldVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := ValidateConnextInstall(install)
-	if err == nil || !strings.Contains(err.Error(), "requires Connext Pro 7.3.0 or newer") {
+	if err == nil || !strings.Contains(err.Error(), "requires Connext Pro 7.7.0.1 or newer") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

@@ -8,15 +8,13 @@ package gateway
 
 import (
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/common"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
-	"github.com/realtimeinnovations/connext-cloud-cli/internal/prompt"
 )
 
-const MinConnextVersion = "7.3.0"
+const MinConnextVersion = "7.7.0.1"
 
 type GatewayError = common.UserError
 
@@ -102,10 +100,6 @@ func ValidateCollectorInstall(path string) (ConnextInstall, error) {
 
 func DiscoverCollectorInstall(env map[string]string) (ConnextInstall, error) {
 	return connext.DiscoverInstall(env, collectorInstallOptions())
-}
-
-func EnsureCollectorServiceLite(install ConnextInstall, selectFunc prompt.SelectFunc, out io.Writer) error {
-	return connext.EnsureCollectorServiceLite(install, selectFunc, out)
 }
 
 func connextOptions() connext.DiscoveryOptions {

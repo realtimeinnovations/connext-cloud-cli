@@ -237,7 +237,7 @@ func TestStartCollectorLaunchesProcess(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(collectorDir, "edge-collector.xml"), []byte(`<dds><collector_service name="edge_collector"/></dds>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	install := filepath.Join(tmpDir, ".rti", "rticloud", "installations", "7.7.0.1", "linux_x64", "rti_connext_dds-7.7.0")
+	install := filepath.Join(tmpDir, ".rti", "installations", "7.7.0.2", "abcdef123456", "linux_x64", "rti_connext_dds-7.7.0")
 	t.Setenv("RTICLOUD_TEST_LICENSE", filepath.Join(tmpDir, ".rti", "rticloud", "licenses", "rti_license.dat"))
 	binDir := filepath.Join(install, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -576,7 +576,7 @@ func TestRunRoutingServiceWritesRuntimeStateAndLogs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(routingDir, "my-gw.xml"), []byte("<routing/>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	install := filepath.Join(tmpDir, ".rti", "rticloud", "installations", "7.7.0.1", "linux_x64", "rti_connext_dds-7.7.0")
+	install := filepath.Join(tmpDir, ".rti", "installations", "7.7.0.2", "abcdef123456", "linux_x64", "rti_connext_dds-7.7.0")
 	t.Setenv("RTICLOUD_TEST_LICENSE", filepath.Join(tmpDir, ".rti", "rticloud", "licenses", "rti_license.dat"))
 	binDir := filepath.Join(install, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
@@ -720,8 +720,9 @@ echo "ERROR NDDS_Transport_UDP_assertUnisocket:FAILED TO CREATE | default unicas
 }
 
 func TestRunRoutingServiceInterruptRendersStoppedScreen(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX shell fixture; exercised by the Linux CI job")
+	if os.Getenv("RTICLOUD_ROUTING_INTERRUPT_WORKER") == "1" {
+		time.Sleep(time.Second)
+		return
 	}
 	tmpDir := t.TempDir()
 	routingDir := filepath.Join(tmpDir, ".connext", "gateway", "routing")
@@ -736,8 +737,17 @@ func TestRunRoutingServiceInterruptRendersStoppedScreen(t *testing.T) {
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	scriptPath := filepath.Join(binDir, "rtiroutingservice")
-	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\ntrap 'exit 0' INT TERM\nprintf 'ready\\n'\nwhile true; do sleep 1; done\n"), 0o755); err != nil {
+	script := "#!/bin/sh\ntrap 'exit 0' INT TERM\nprintf 'ready\\n'\nwhile true; do sleep 1; done\n"
+	if runtime.GOOS == "windows" {
+		// Keep cmd.exe alive long enough to deliver the injected interrupt.
+		t.Setenv("RTICLOUD_ROUTING_INTERRUPT_WORKER", "1")
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		script = "@echo ready\r\n@\"" + exe + "\" -test.run=\"^" + t.Name() + "$\"\r\n"
+	}
+	if err := os.WriteFile(connext.Executable(install, "rtiroutingservice"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	interrupts := make(chan os.Signal, 1)

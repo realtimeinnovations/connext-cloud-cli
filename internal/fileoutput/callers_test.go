@@ -201,7 +201,7 @@ func TestRelocatedRTIRootKeepsManagedChildrenStrict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(install, filepath.Join(canonical, "rticloud", "installations")+string(filepath.Separator)) {
+	if !strings.HasPrefix(install, filepath.Join(canonical, "installations")+string(filepath.Separator)) {
 		t.Fatalf("installer did not use relocated storage: %s", install)
 	}
 	if err := os.Symlink(outside, filepath.Join(storage, "rticloud", "auth")); err != nil {

@@ -13,11 +13,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/fileoutput"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 )
+
+func installerCacheName(url, digest string) string {
+	return strings.ToLower(digest) + "-" + filepath.Base(url)
+}
 
 // Cached installers are always verified before reuse. Partial downloads never
 // occupy the cache filename. The part file and final file share a filesystem.
@@ -41,7 +47,7 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 			return "", err
 		}
 	}
-	target := filepath.Join(directory, filepath.Base(url))
+	target := filepath.Join(directory, installerCacheName(url, digest))
 	if _, err := fileoutput.StatFile(target); err == nil {
 		if verifyInstallerContext(ctx, target, digest) == nil {
 			fmt.Fprintln(out, "Using verified cached Connext installer.")
@@ -74,7 +80,7 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("Connext download failed: %s", response.Status)
 	}
-	fmt.Fprintln(out, "Downloading Connext Professional installer...")
+	fmt.Fprintln(out, "Downloading Connext runtime installer...")
 	progress := &downloadProgress{out: out, total: response.ContentLength, inline: terminal.CanAnimate(out)}
 	_, copyErr := io.Copy(io.MultiWriter(part, progress), response.Body)
 	progress.finish()
@@ -87,26 +93,30 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 	if err := part.Sync(); err != nil {
 		return "", err
 	}
-	if err := part.Close(); err != nil {
-		return "", err
-	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := verifyInstallerContext(ctx, part.Name(), digest); err != nil {
 		return "", err
 	}
-	// Never traverse an existing symlink or replace unrelated non-file entries.
-	if _, err := fileoutput.StatFile(target); err == nil {
-		// Windows rename does not replace existing destinations. Our installation
-		// lock serializes cache writers for this product/version/platform.
-		if err := os.Remove(target); err != nil {
+	// A concurrent installer may already be about to execute the cache path.
+	if platform == "linux" {
+		if err := part.Chmod(0o700); err != nil {
 			return "", err
 		}
-	} else if !os.IsNotExist(err) {
+	}
+	if err := part.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Rename(part.Name(), target); err != nil {
+	// Never traverse an existing symlink or replace unrelated non-file entries.
+	if err := fileoutput.Validate(target, fileoutput.File); err != nil {
+		return "", err
+	}
+	if err := atomicReplaceFile(part.Name(), target); err != nil {
+		if _, statErr := fileoutput.StatFile(target); statErr == nil && verifyInstallerContext(ctx, target, digest) == nil {
+			fmt.Fprintln(out, "Connext installer download verified.")
+			return target, nil
+		}
 		return "", err
 	}
 	fmt.Fprintln(out, "Connext installer download verified.")
@@ -114,7 +124,7 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 }
 
 func writableDownloadDirectory(directory string) (string, error) {
-	directory, err := fileoutput.ResolveDirectory(directory)
+	directory, err := rtipaths.ResolveBaseDirectory(directory)
 	if err != nil {
 		return "", err
 	}

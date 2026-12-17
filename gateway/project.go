@@ -512,6 +512,13 @@ func enqueueCollectorDiscoveryLine(lines chan string, mu *sync.Mutex, line strin
 	}
 }
 
+func (app *GatewayApp) StopCollector() {
+	if app == nil || app.collectorProcess == nil {
+		return
+	}
+	app.stopManagedCollector(app.collectorProcess.Pid)
+}
+
 func (app *GatewayApp) stopManagedCollector(pid int) bool {
 	if pid <= 0 || app.collectorProcess == nil || app.collectorProcess.Pid != pid {
 		return false
@@ -572,6 +579,8 @@ func (app *GatewayApp) RunCollectorServiceWithOptions(config map[string]any, con
 		"collector_pid":   cmd.Process.Pid,
 		"started_at":      app.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		terminal.KillProcess(cmd.Process)
+		_ = cmd.Wait()
 		return 0, err
 	}
 	collectorLines := make(chan string, 128)
@@ -747,6 +756,8 @@ func (app *GatewayApp) RunRoutingServiceWithOptions(config map[string]any, conne
 		"started_at":      app.Now().UTC().Format(time.RFC3339),
 		"collector_pid":   collectorPID,
 	}); err != nil {
+		terminal.KillProcess(cmd.Process)
+		_ = cmd.Wait()
 		return 0, err
 	}
 	routingLines := make(chan string, 128)

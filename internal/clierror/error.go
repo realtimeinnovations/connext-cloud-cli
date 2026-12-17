@@ -17,21 +17,22 @@ import (
 
 // Error codes are stable values in the CLI JSON error contract.
 const (
-	CodeAPIError          = "API_ERROR"
-	CodeAuthRequired      = "AUTH_REQUIRED"
-	CodeCanceled          = "CANCELED"
-	CodeCommandFailed     = "COMMAND_FAILED"
-	CodeConfigRequired    = "CONFIG_REQUIRED"
-	CodeConflict          = "CONFLICT"
-	CodeFormatUnsupported = "FORMAT_UNSUPPORTED"
-	CodeInputRequired     = "INPUT_REQUIRED"
-	CodeInvalidArgument   = "INVALID_ARGUMENT"
-	CodeInvalidResponse   = "INVALID_RESPONSE"
-	CodeNotFound          = "NOT_FOUND"
-	CodeOperationFailed   = "OPERATION_FAILED"
-	CodePermissionDenied  = "PERMISSION_DENIED"
-	CodeRateLimited       = "RATE_LIMITED"
-	CodeTimeout           = "TIMEOUT"
+	CodeAPIError              = "API_ERROR"
+	CodeAuthRequired          = "AUTH_REQUIRED"
+	CodeCanceled              = "CANCELED"
+	CodeCommandFailed         = "COMMAND_FAILED"
+	CodeConfigRequired        = "CONFIG_REQUIRED"
+	CodeConflict              = "CONFLICT"
+	CodeConnextUpdateRequired = "CONNEXT_UPDATE_REQUIRED"
+	CodeFormatUnsupported     = "FORMAT_UNSUPPORTED"
+	CodeInputRequired         = "INPUT_REQUIRED"
+	CodeInvalidArgument       = "INVALID_ARGUMENT"
+	CodeInvalidResponse       = "INVALID_RESPONSE"
+	CodeNotFound              = "NOT_FOUND"
+	CodeOperationFailed       = "OPERATION_FAILED"
+	CodePermissionDenied      = "PERMISSION_DENIED"
+	CodeRateLimited           = "RATE_LIMITED"
+	CodeTimeout               = "TIMEOUT"
 )
 
 type Error struct {

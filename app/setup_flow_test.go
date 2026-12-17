@@ -26,6 +26,7 @@ import (
 
 	"github.com/realtimeinnovations/connext-cloud-cli/common"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext/connexttest"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/tui"
 	"github.com/realtimeinnovations/connext-cloud-cli/spy"
@@ -80,15 +81,7 @@ func newSetupFixtureAt(t *testing.T, input, workDir string) *setupFixture {
 	})
 	t.Cleanup(func() { http.DefaultTransport = oldTransport })
 	f := &setupFixture{replies: map[string][]setupReply{}}
-	var err error
-	f.install, err = connext.ManagedInstallationPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	setupWrite(t, filepath.Join(f.install, "rti_versions.xml"), `<rti><host><base_version>7.7.0.1</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
-	for _, name := range []string{"rtiroutingservice", "rtiddsspy", "rticollectorservicelite"} {
-		setupWrite(t, connext.Executable(f.install, name), "fixture executable")
-	}
+	f.install = connexttest.Seed(t, connext.PinnedConnextVersion, connext.CLIConsumerID)
 	f.runtime = NewRuntime(workDir, &f.out)
 	if err := f.runtime.Config.WriteConfig(map[string]string{"api_host": "https://setup.invalid/api/v1", "region": "us-east-2"}); err != nil {
 		t.Fatal(err)
@@ -266,7 +259,7 @@ func TestGatewaySetupFromScriptedInput(t *testing.T) {
 				t.Fatalf("unexpected create: %+v", posts)
 			}
 			output := tui.StripANSIEscapes(f.out.String())
-			setupOrder(t, output, "Connext Cloud Gateway setup", "Using Connext Pro 7.7.0.1", "Select gateway capability:", "Configuration saved to", "Downloaded")
+			setupOrder(t, output, "Connext Cloud Gateway setup", "Using Connext Pro 7.7.0.2", "Select gateway capability:", "Configuration saved to", "Downloaded")
 			if tc.reload {
 				setupOrder(t, output, "Create an Edge Gateway application", "Reloading templates...", "Configuration saved to")
 			}
@@ -331,7 +324,7 @@ func TestSpySetupFromScriptedInput(t *testing.T) {
 				t.Fatalf("unexpected create: %+v", posts)
 			}
 			output := tui.StripANSIEscapes(f.out.String())
-			setupOrder(t, output, "Connext Cloud Spy setup", "Using Connext Pro 7.7.0.1", "Select Databus:", "Select Cloud Native application", "Configuration saved to", "Downloaded cloud application template")
+			setupOrder(t, output, "Connext Cloud Spy setup", "Using Connext Pro 7.7.0.2", "Select Databus:", "Select Cloud Native application", "Configuration saved to", "Downloaded cloud application template")
 			if tc.reload {
 				setupOrder(t, output, "Create Cloud Native application in Connext Cloud dashboard", "Reloading applications...", "Configuration saved to")
 			}

@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	MinConnextVersion      = "7.7.0"
+	MinConnextVersion      = "7.7.0.1"
 	RTICloudSpyAppName     = "rticloud_spy"
 	RTICloudSpyAppPort     = 7281
 	CreateRTICloudSpyApp   = "__create_rticloud_spy_app__"
@@ -198,10 +198,6 @@ func DiscoverConnextInstallWithConfirmation(env map[string]string, confirmations
 	options := connextOptions()
 	options.Confirmations = confirmations
 	return connext.DiscoverInstall(env, options)
-}
-
-func EnsureEnhancedDDSSpy(install ConnextInstall, selectFunc prompt.SelectFunc, out io.Writer) error {
-	return connext.EnsureEnhancedDDSSpy(install, selectFunc, out)
 }
 
 func connextOptions() connext.DiscoveryOptions {
@@ -520,6 +516,8 @@ func (app *App) RunWithOptions(config map[string]any, connext ConnextInstall, da
 		"spy_pid":         cmd.Process.Pid,
 		"started_at":      app.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		terminal.KillProcess(cmd.Process)
+		_ = cmd.Wait()
 		return 0, err
 	}
 	spyLines := make(chan string, 128)
@@ -642,7 +640,7 @@ func (app *App) RunWithOptions(config map[string]any, connext ConnextInstall, da
 			if cmd.Process != nil {
 				terminal.SendInterrupt(cmd.Process)
 				killTimer = time.AfterFunc(2*time.Second, func() {
-					_ = cmd.Process.Kill()
+					terminal.KillProcess(cmd.Process)
 				})
 			}
 		}

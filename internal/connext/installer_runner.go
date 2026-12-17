@@ -14,43 +14,155 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 )
 
-func executeInstallerCommand(ctx context.Context, command string, args []string, stdout, stderr io.Writer, respond func(string) string) error {
-	cmd := exec.CommandContext(ctx, command, args...)
-	terminal.PrepareProcess(cmd)
-	cmd.Cancel = func() error { terminal.KillProcess(cmd.Process); return nil }
-	cmd.WaitDelay = 5 * time.Second
-	if respond != nil {
-		stdin, err := cmd.StdinPipe()
-		if err != nil {
-			return err
+const (
+	jobObjectMsgActiveProcessZero = 4
+	jobAbortCompletionKey         = ^uintptr(0)
+)
+
+var installerCancelGracePeriod = 5 * time.Second
+
+type windowsJobDrainOps struct {
+	expectedKey      uintptr
+	getCompletion    func() (msgID uint32, key uintptr, timedOut bool, err error)
+	queryActiveProcs func() (uint32, error)
+}
+
+func waitWindowsJobDrained(ops windowsJobDrainOps) error {
+	for {
+		msgID, key, timedOut, err := ops.getCompletion()
+		if timedOut {
+			if ops.queryActiveProcs == nil {
+				continue
+			}
+			active, qErr := ops.queryActiveProcs()
+			if qErr != nil {
+				return fmt.Errorf("%w: %v", ErrUncertainInstallerShutdown, qErr)
+			}
+			if active == 0 {
+				return nil
+			}
+			continue
 		}
-		defer stdin.Close()
-		writer := &installerOutput{log: stdout, stdin: stdin, respond: respond}
-		cmd.Stdout = writer
-		cmd.Stderr = writer
-	} else {
-		cmd.Stdout = stdout
-		cmd.Stderr = stderr
+		if err != nil {
+			if ops.queryActiveProcs != nil {
+				if active, qErr := ops.queryActiveProcs(); qErr == nil && active == 0 {
+					return nil
+				}
+			}
+			return fmt.Errorf("%w: %v", ErrUncertainInstallerShutdown, err)
+		}
+		if key == jobAbortCompletionKey {
+			return ErrUncertainInstallerShutdown
+		}
+		if key == ops.expectedKey && msgID == jobObjectMsgActiveProcessZero {
+			return nil
+		}
 	}
-	return cmd.Run()
+}
+
+func executeInstallerCommand(ctx context.Context, command string, args []string, stdout, stderr io.Writer, respond func(string) string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	proc, stdoutPipe, stderrPipe, stdin, err := startSupervisedInstaller(command, args, respond != nil)
+	if err != nil {
+		return err
+	}
+	defer proc.Close()
+
+	var outWriter, errWriter io.Writer
+	if respond != nil {
+		writer := &installerOutput{log: stdout, stdin: stdin, respond: respond}
+		outWriter = writer
+		errWriter = writer
+	} else {
+		var mu sync.Mutex
+		outWriter = &lockedWriter{mu: &mu, w: stdout}
+		errWriter = &lockedWriter{mu: &mu, w: stderr}
+	}
+
+	var pipeWG sync.WaitGroup
+	pipeWG.Add(2)
+	go func() {
+		defer pipeWG.Done()
+		defer stdoutPipe.Close()
+		_, _ = io.Copy(outWriter, stdoutPipe)
+	}()
+	go func() {
+		defer pipeWG.Done()
+		defer stderrPipe.Close()
+		_, _ = io.Copy(errWriter, stderrPipe)
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		err := proc.Wait(&pipeWG, stdin)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		proc.Kill()
+		if stdin != nil {
+			_ = stdin.Close()
+		}
+		return waitCancelledInstaller(ctx, done, installerCancelGracePeriod)
+	}
+}
+
+func waitCancelledInstaller(ctx context.Context, done <-chan error, grace time.Duration) error {
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if errors.Is(err, ErrUncertainInstallerShutdown) {
+			return fmt.Errorf("%w: %w", err, ctx.Err())
+		}
+		return ctx.Err()
+	case <-timer.C:
+		return fmt.Errorf("%w: %w", ErrUncertainInstallerShutdown, ctx.Err())
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 type installerOutput struct {
+	mu      sync.Mutex
 	log     io.Writer
 	stdin   io.Writer
 	respond func(string) string
 }
 
 func (w *installerOutput) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if _, err := w.log.Write(data); err != nil {
 		return 0, err
 	}
@@ -79,8 +191,8 @@ var installerPrompts = []struct {
 	response, status string
 }{
 	{regexp.MustCompile(`(?i)Do you accept this license\?\s*\[y/n\]:\s*$`), "y\n", "Accepting the RTI License Agreement..."},
-	{regexp.MustCompile(`(?i)Installation Directory\s*\[[^\]]+\]:\s*$`), "\n", "Using the managed installation folder."},
-	{regexp.MustCompile(`(?i)Do you want to continue\?\s*\[Y/n\]:\s*$`), "\n", "Installing Connext Professional..."},
+	{regexp.MustCompile(`(?i)Installation Directory\s*\[[^\]]+\]:\s*$`), "\n", "Using the Connext runtime folder."},
+	{regexp.MustCompile(`(?i)Do you want to continue\?\s*\[Y/n\]:\s*$`), "\n", "Installing Connext runtime..."},
 	{regexp.MustCompile(`(?i)Disable copying of examples to rti_workspace\s*\[Y/n\]:\s*$`), "\n", "Finalizing installation..."},
 	{regexp.MustCompile(`(?i)Create an RTI Launcher shortcut on the Desktop\s*\[Y/n\]:\s*$`), "n\n", "Finalizing installation..."},
 	{regexp.MustCompile(`(?i)Press \[Enter\] to continue:\s*$`), "\n", ""},
@@ -150,6 +262,10 @@ func runManagedInstaller(installer, prefix string, log io.Writer) error {
 	return runManagedInstallerContext(context.Background(), installer, prefix, log, io.Discard)
 }
 
+func windowsInstallerArgs(prefix string) []string {
+	return []string{"--allow_unattended", "true", "--mode", "unattended", "--unattendedmodeui", "minimalWithDialogs", "--prefix", prefix, "--disable_copy_examples", "true"}
+}
+
 func runManagedInstallerContext(ctx context.Context, installer, prefix string, log, out io.Writer) (result error) {
 	before := snapshotInstallerLogs(os.TempDir())
 	defer appendInstallerLogs(log, os.TempDir(), before)
@@ -160,9 +276,12 @@ func runManagedInstallerContext(ctx context.Context, installer, prefix string, l
 	var respond func(string) string = interaction.onOutput
 	switch platform {
 	case "windows":
-		args = []string{"--allow_unattended", "true", "--mode", "unattended", "--unattendedmodeui", "minimalWithDialogs", "--prefix", prefix, "--disable_copy_examples", "true"}
-		respond = nil
-		fmt.Fprintln(out, "Installing Connext Professional...")
+		fmt.Fprintln(out, "Installing Connext runtime...")
+		err := runInstallerCommand(ctx, installer, windowsInstallerArgs(prefix), log, log, nil)
+		if err != nil {
+			return retryElevatedInstaller(ctx, installer, prefix, log, out, err)
+		}
+		return nil
 	case "linux":
 		if err := os.Chmod(installer, 0o700); err != nil {
 			return err

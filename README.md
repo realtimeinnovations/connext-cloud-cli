@@ -74,7 +74,7 @@ Print build metadata:
 rticloud --version
 ```
 
-Check for updates:
+Check for CLI and Connext runtime updates:
 
 ```sh
 rticloud update --check
@@ -93,6 +93,36 @@ brew upgrade rticloud
 ```
 
 On Windows, run the installer again to update the CLI.
+
+## Managing the Connext runtime
+
+`rticloud` shares its managed Connext runtime with Connext Studio under
+`~/.rti/installations` on Linux and macOS, and `%LOCALAPPDATA%\.rti\installations`
+on Windows.
+
+Install or update the shared Connext runtime:
+
+```sh
+rticloud runtime update
+```
+
+Remove `rticloud`'s ownership of an installed runtime version:
+
+```sh
+rticloud runtime uninstall <version>
+```
+
+`rticloud runtime uninstall` deletes the runtime files only when no other RTI tool
+owns or is running that installation. Stop `rticloud gateway` and `rticloud spy`
+before uninstalling a runtime or repairing an existing one. `rticloud runtime update`
+can install and select a newer runtime while Gateway or Spy is running, and defers
+cleanup of the older runtime until you stop them.
+
+Check local runtime, tool, and license readiness at any time:
+
+```sh
+rticloud doctor
+```
 
 ## Known limitations on Windows
 

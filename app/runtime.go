@@ -92,6 +92,7 @@ func NewRuntime(workDir string, out io.Writer) *Runtime {
 	evaluationClient := cloudapi.New(auth.EvaluationAPIURL, evaluationAuthManager.GetAuthHeaders)
 	evaluationClient.Out = out
 	licenseRunner := commands.New(evaluationClient, out)
+	runtimeRef := &Runtime{}
 	gatewayApp := gateway.NewGatewayApp(workDir, out)
 	gatewayApp.APIGet = func(path string) (map[string]any, error) {
 		response, err := cloudClient.Get(path)
@@ -103,7 +104,11 @@ func NewRuntime(workDir string, out io.Writer) *Runtime {
 	}
 	gatewayApp.CurrentZoneFunc = func() string { return currentZone(configManager) }
 	gatewayApp.DiscoverConnextInstallFn = func() (gateway.ConnextInstall, error) {
-		return internalconnext.DiscoverInstall(nil, internalconnext.DiscoveryOptions{Confirmations: internalconnext.ConfirmationFromSelector(gatewayApp.SelectFunc), Output: out, MinVersion: gateway.MinConnextVersion, ExecutableName: "rtiroutingservice", CommandName: "gateway"})
+		var confirm internalconnext.Confirmer
+		if !runtimeRef.NonInteractive {
+			confirm = internalconnext.ConfirmationFromSelector(gatewayApp.SelectFunc)
+		}
+		return internalconnext.DiscoverInstall(nil, internalconnext.DiscoveryOptions{Confirmations: confirm, Output: out, MinVersion: gateway.MinConnextVersion, ExecutableName: "rtiroutingservice", CommandName: "gateway"})
 	}
 	gatewayApp.GenerateCSRFunc = mgcrypto.GeneratePrivateKeyAndCSR
 	spyApp := spy.NewApp(workDir, out)
@@ -117,7 +122,11 @@ func NewRuntime(workDir string, out io.Writer) *Runtime {
 	}
 	spyApp.CurrentZoneFunc = func() string { return currentZone(configManager) }
 	spyApp.DiscoverConnextInstallFn = func() (spy.ConnextInstall, error) {
-		return internalconnext.DiscoverInstall(nil, internalconnext.DiscoveryOptions{Confirmations: internalconnext.ConfirmationFromSelector(spyApp.SelectFunc), Output: out, MinVersion: spy.MinConnextVersion, ExecutableName: "rtiddsspy", CommandName: "spy"})
+		var confirm internalconnext.Confirmer
+		if !runtimeRef.NonInteractive {
+			confirm = internalconnext.ConfirmationFromSelector(spyApp.SelectFunc)
+		}
+		return internalconnext.DiscoverInstall(nil, internalconnext.DiscoveryOptions{Confirmations: confirm, Output: out, MinVersion: spy.MinConnextVersion, ExecutableName: "rtiddsspy", CommandName: "spy"})
 	}
 	spyApp.GenerateCSRFunc = mgcrypto.GeneratePrivateKeyAndCSR
 	edgeProvisionRunner := edgeprovision.NewRunner(out)
@@ -161,7 +170,7 @@ func NewRuntime(workDir string, out io.Writer) *Runtime {
 	agentApp.GenerateKeyAndCSRFunc = generateAgentKeyAndCSR
 	agentApp.GenerateCSRFromKeyFunc = generateAgentCSRFromKey
 	updater := update.New(configManager, out)
-	return &Runtime{
+	*runtimeRef = Runtime{
 		Out:           out,
 		Config:        configManager,
 		Auth:          authManager,
@@ -176,7 +185,19 @@ func NewRuntime(workDir string, out io.Writer) *Runtime {
 		EdgeSyncAgent: agentApp,
 		Updater:       updater,
 	}
+	return runtimeRef
 }
+
+var (
+	runtimeCheckMinVersion = func() string {
+		if internalconnext.CompareVersion(spy.MinConnextVersion, gateway.MinConnextVersion) > 0 {
+			return spy.MinConnextVersion
+		}
+		return gateway.MinConnextVersion
+	}
+	gatewayLaunchMinVersion = func() string { return gateway.MinConnextVersion }
+	spyLaunchMinVersion     = func() string { return spy.MinConnextVersion }
+)
 
 func (runtime *Runtime) RunUpdate(ctx context.Context, out, errOut io.Writer, options update.Options) error {
 	if runtime == nil || runtime.Updater == nil {
@@ -184,7 +205,62 @@ func (runtime *Runtime) RunUpdate(ctx context.Context, out, errOut io.Writer, op
 	}
 	runtime.Updater.Out = out
 	runtime.Updater.ErrOut = errOut
-	return runtime.Updater.Run(ctx, options)
+	err := runtime.Updater.Run(ctx, options)
+	if options.CheckOnly {
+		printRuntimeUpdateCheck(out, runtimeCheckMinVersion())
+	}
+	return err
+}
+
+func printRuntimeUpdateCheck(out io.Writer, minVersion string) {
+	if out == nil {
+		return
+	}
+	status, err := internalconnext.InspectSharedRuntime(minVersion)
+	if err != nil {
+		return
+	}
+	if path, hint := status.TargetOwnershipIssue(); path != "" {
+		_, _ = fmt.Fprintf(out, "%s\n%s\n%s\n", status.TargetProblem, path, hint)
+		return
+	}
+	switch {
+	case status.UpdateKind == internalconnext.RuntimeUpdateRequired:
+		_, _ = fmt.Fprintf(out, "Connext runtime %s or later is required.\n", status.MinVersion)
+		_, _ = fmt.Fprintln(out, "Run rticloud runtime update to install a compatible runtime.")
+	case status.Selected != nil && status.UpdateKind == internalconnext.RuntimeUpdateNone:
+		_, _ = fmt.Fprintf(out, "Connext runtime %s is up to date.\n", status.Selected.Version)
+	case status.Selected == nil && status.Damaged:
+		_, _ = fmt.Fprintln(out, status.DamagedProblem)
+		_, _ = fmt.Fprintf(out, "Run rticloud runtime update to install %s.\n", status.TargetVersion)
+	default:
+		_, _ = fmt.Fprintf(out, "Connext runtime %s is available.\n", status.TargetVersion)
+		_, _ = fmt.Fprintln(out, "Run rticloud runtime update to install it.")
+	}
+}
+
+func (runtime *Runtime) RunRuntimeUpdate(ctx context.Context, out io.Writer) error {
+	var confirm internalconnext.Confirmer
+	if runtime != nil && !runtime.NonInteractive {
+		var selectFn prompt.SelectFunc
+		if runtime.Gateway != nil && runtime.Gateway.SelectFunc != nil {
+			selectFn = runtime.Gateway.SelectFunc
+		} else {
+			selectFn = func(message string, choices []string, defaultChoice string) (string, error) {
+				return prompt.Selector{In: os.Stdin, Out: out}.Select(message, choices, defaultChoice)
+			}
+		}
+		confirm = internalconnext.ConfirmationFromSelector(selectFn)
+	}
+	return internalconnext.UpdateSharedRuntime(internalconnext.UpdateRuntimeOptions{
+		Context:       ctx,
+		Output:        out,
+		Confirmations: confirm,
+	})
+}
+
+func (runtime *Runtime) RunRuntimeUninstall(version string, out io.Writer) error {
+	return internalconnext.UninstallSharedRuntime(version, out)
 }
 
 func (runtime *Runtime) ConfigureConnextDir(path string) error {
@@ -390,6 +466,8 @@ func (runtime *Runtime) RunSpy(format string, skipPreflight bool) error {
 		if skipPreflight {
 			return common.UserError{Message: "No spy configuration found in this project.\n\nRun without --skip-preflight to configure this project:\n  rticloud spy"}
 		}
+	}
+	if configValues == nil {
 		configValues, err = runtime.Spy.ConfigureFirstRun()
 		if err != nil {
 			return err
@@ -417,17 +495,25 @@ func (runtime *Runtime) RunSpy(format string, skipPreflight bool) error {
 			return err
 		}
 	}
-	connext, err := resolveRuntimeConnext(configValues, existingConfig, skipPreflight, internalconnext.ConfirmationFromSelector(runtime.Spy.SelectFunc), internalconnext.DiscoveryOptions{Output: runtime.Out, MinVersion: spy.MinConnextVersion, ExecutableName: "rtiddsspy", CommandName: "spy"})
-	if err != nil {
-		return err
+	var confirm internalconnext.Confirmer
+	if !runtime.NonInteractive {
+		confirm = internalconnext.ConfirmationFromSelector(runtime.Spy.SelectFunc)
 	}
+	connext, useLock, err := resolveAndLockRuntimeConnext(configValues, existingConfig, skipPreflight, confirm, internalconnext.DiscoveryOptions{
+		Output:         runtime.Out,
+		MinVersion:     spyLaunchMinVersion(),
+		ExecutableName: "rtiddsspy",
+		RequiredTools:  []string{"rtiddsspy"},
+		CommandName:    "spy",
+	})
+	if err != nil {
+		return wrapConnextRuntimeError(err)
+	}
+	defer useLock.Release()
 	if err := runtime.ensureConnextLicense(connext, runtime.Spy.SelectFunc, runtime.Spy.InputFunc, skipPreflight); err != nil {
 		return err
 	}
-	if err := spy.EnsureEnhancedDDSSpy(connext, runtime.Spy.SelectFunc, runtime.Out); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(runtime.Out, "Connext Pro %s found at %s\n", connext.Version, connext.Path)
+	_, _ = fmt.Fprintf(runtime.Out, "Using Connext runtime %s at %s.\n", connext.Version, connext.Path)
 	_, err = runtime.Spy.RunWithOptions(configValues, connext, databusSecure, spy.RunOptions{TextOutput: runtime.liveTextOutput(format)})
 	return err
 }
@@ -453,6 +539,8 @@ func (runtime *Runtime) RunGateway(format string, skipPreflight bool) error {
 		if skipPreflight {
 			return gateway.GatewayError{Message: "No gateway configuration found in this project.\n\nRun without --skip-preflight to configure this project:\n  rticloud gateway"}
 		}
+	}
+	if configValues == nil {
 		configValues, err = runtime.Gateway.ConfigureFirstRun()
 		if err != nil {
 			return err
@@ -481,21 +569,32 @@ func (runtime *Runtime) RunGateway(format string, skipPreflight bool) error {
 			return err
 		}
 	}
+	var confirm internalconnext.Confirmer
+	if !runtime.NonInteractive {
+		confirm = internalconnext.ConfirmationFromSelector(runtime.Gateway.SelectFunc)
+	}
 	var connext gateway.ConnextInstall
 	if gateway.HasDatabus(configValues) {
-		connext, err = resolveRuntimeConnext(configValues, existingConfig, skipPreflight, internalconnext.ConfirmationFromSelector(runtime.Gateway.SelectFunc), internalconnext.DiscoveryOptions{Output: runtime.Out, MinVersion: gateway.MinConnextVersion, ExecutableName: "rtiroutingservice", CommandName: "gateway"})
-		if err != nil {
-			return err
+		requiredTools := []string{"rtiroutingservice"}
+		if gateway.HasObservability(configValues) {
+			requiredTools = append(requiredTools, "rticollectorservicelite")
 		}
+		var useLock *internalconnext.RuntimeUseLock
+		connext, useLock, err = resolveAndLockRuntimeConnext(configValues, existingConfig, skipPreflight, confirm, internalconnext.DiscoveryOptions{
+			Output:         runtime.Out,
+			MinVersion:     gatewayLaunchMinVersion(),
+			ExecutableName: "rtiroutingservice",
+			RequiredTools:  requiredTools,
+			CommandName:    "gateway",
+		})
+		if err != nil {
+			return wrapConnextRuntimeError(err)
+		}
+		defer useLock.Release()
 		if err := runtime.ensureConnextLicense(connext, runtime.Gateway.SelectFunc, runtime.Gateway.InputFunc, skipPreflight); err != nil {
 			return err
 		}
-		if gateway.HasObservability(configValues) {
-			if err := gateway.EnsureCollectorServiceLite(connext, runtime.Gateway.SelectFunc, runtime.Out); err != nil {
-				return err
-			}
-		}
-		_, _ = fmt.Fprintf(runtime.Out, "Connext Pro %s found at %s\n", connext.Version, connext.Path)
+		_, _ = fmt.Fprintf(runtime.Out, "Using Connext runtime %s at %s.\n", connext.Version, connext.Path)
 		// Start the collector as a background process alongside the routing service.
 		collectorPID := 0
 		if gateway.HasObservability(configValues) {
@@ -504,32 +603,45 @@ func (runtime *Runtime) RunGateway(format string, skipPreflight bool) error {
 				return startErr
 			}
 			collectorPID = collectorCmd.Process.Pid
-			defer func() {
-				if collectorCmd.Process != nil {
-					terminal.KillProcess(collectorCmd.Process)
-				}
-			}()
+			// Wait for the background collector to exit BEFORE releasing the shared use lock.
+			defer runtime.Gateway.StopCollector()
 		}
 		_, err = runtime.Gateway.RunRoutingServiceWithOptions(configValues, connext, collectorPID, databusSecure, collectorSecure, gateway.RunOptions{TextOutput: runtime.liveTextOutput(format)})
 		return err
 	}
-	// Observability-only: discover a base Connext install, patch collector lite if needed, and run it in the foreground.
 	if gateway.HasObservability(configValues) {
-		connext, err = resolveRuntimeConnext(configValues, existingConfig, skipPreflight, internalconnext.ConfirmationFromSelector(runtime.Gateway.SelectFunc), internalconnext.DiscoveryOptions{Output: runtime.Out, MinVersion: gateway.MinConnextVersion, ExecutableName: "rtiroutingservice", CommandName: "gateway"})
+		var useLock *internalconnext.RuntimeUseLock
+		connext, useLock, err = resolveAndLockRuntimeConnext(configValues, existingConfig, skipPreflight, confirm, internalconnext.DiscoveryOptions{
+			Output:         runtime.Out,
+			MinVersion:     gatewayLaunchMinVersion(),
+			ExecutableName: "rticollectorservicelite",
+			RequiredTools:  []string{"rticollectorservicelite"},
+			CommandName:    "gateway",
+		})
 		if err != nil {
-			return err
+			return wrapConnextRuntimeError(err)
 		}
+		defer useLock.Release()
 		if err := runtime.ensureConnextLicense(connext, runtime.Gateway.SelectFunc, runtime.Gateway.InputFunc, skipPreflight); err != nil {
 			return err
 		}
-		if err := gateway.EnsureCollectorServiceLite(connext, runtime.Gateway.SelectFunc, runtime.Out); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(runtime.Out, "Connext Pro %s found at %s\n", connext.Version, connext.Path)
+		_, _ = fmt.Fprintf(runtime.Out, "Using Connext runtime %s at %s.\n", connext.Version, connext.Path)
 		_, err = runtime.Gateway.RunCollectorServiceWithOptions(configValues, connext, collectorSecure, gateway.RunOptions{TextOutput: runtime.liveTextOutput(format)})
 		return err
 	}
 	return nil
+}
+
+func wrapConnextRuntimeError(err error) error {
+	if internalconnext.IsRequiredUpdateError(err) {
+		return &clierror.Error{
+			Code:           clierror.CodeConnextUpdateRequired,
+			Message:        err.Error(),
+			RequiredAction: "update_connext_runtime",
+			Cause:          err,
+		}
+	}
+	return err
 }
 
 func gatewayPreflightError(config map[string]any, existingConfig bool, err error) error {
@@ -543,6 +655,18 @@ func gatewayPreflightError(config map[string]any, existingConfig bool, err error
 // First-run setup has already resolved and confirmed the installation for this
 // invocation. Returning projects must resolve again rather than trust a stale
 // saved path, so managed version upgrades and NDDSHOME changes take effect.
+func resolveAndLockRuntimeConnext(values map[string]any, existingConfig, skipPreflight bool, confirm internalconnext.Confirmer, options internalconnext.DiscoveryOptions) (internalconnext.Install, *internalconnext.RuntimeUseLock, error) {
+	connext, err := resolveRuntimeConnext(values, existingConfig, skipPreflight, confirm, options)
+	if err != nil {
+		return internalconnext.Install{}, nil, err
+	}
+	useLock, err := internalconnext.LockRuntimeForLaunch(connext, options)
+	if err != nil {
+		return internalconnext.Install{}, nil, err
+	}
+	return connext, useLock, nil
+}
+
 func resolveRuntimeConnext(values map[string]any, existingConfig, skipPreflight bool, confirm internalconnext.Confirmer, options internalconnext.DiscoveryOptions) (internalconnext.Install, error) {
 	if !existingConfig {
 		if home := common.NestedString(values, "runtime", "connext_home"); home != "" {

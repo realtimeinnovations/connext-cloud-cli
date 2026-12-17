@@ -42,14 +42,18 @@ func readEnvironmentLicense(path string) ([]byte, error) {
 }
 
 func managedLicensePath() (string, error) {
-	root, err := managedRoot()
+	dir, err := cliRoot()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(root), "licenses", LicenseFileName), nil
+	return filepath.Join(dir, "licenses", LicenseFileName), nil
 }
 
 func IsManagedInstallation(install Install) bool {
+	rti, err := rtiRoot()
+	if err != nil {
+		return false
+	}
 	root, err := managedRoot()
 	if err != nil {
 		return false
@@ -59,23 +63,23 @@ func IsManagedInstallation(install Install) bool {
 		return false
 	}
 	parts := strings.Split(relative, string(filepath.Separator))
-	if len(parts) != 3 || !exactVersionRE.MatchString(parts[0]) || parts[1] != platformDirectory() {
+	if len(parts) != 4 || !exactFourPartVersionRE.MatchString(parts[0]) || !shortHashRE.MatchString(parts[1]) || parts[2] != platformDirectory() {
 		return false
 	}
-	base := strings.Split(parts[0], ".")
-	if len(base) < 3 || parts[2] != "rti_connext_dds-"+strings.Join(base[:3], ".") {
+	base, err := deriveBaseVersion(parts[0])
+	if err != nil || parts[3] != "rti_connext_dds-"+base {
 		return false
 	}
-	return safeManagedPath(filepath.Dir(filepath.Dir(root)), install.Path) == nil
+	return safeManagedPath(rti, install.Path) == nil
 }
 
 func writeVerifiedLicense(path string, contents []byte) error {
-	root, err := managedRoot()
+	rti, err := rtiRoot()
 	if err != nil {
 		return err
 	}
 	// An invalid destination entry can be replaced, but no parent symlink is followed.
-	if err := safeManagedPath(filepath.Dir(filepath.Dir(root)), filepath.Dir(path)); err != nil {
+	if err := safeManagedPath(rti, filepath.Dir(path)); err != nil {
 		return err
 	}
 	if err := fileoutput.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -116,7 +120,7 @@ func writeAtomicLicense(path string, contents []byte) error {
 	} else if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	return os.Rename(temporary.Name(), path)
+	return atomicReplaceFile(temporary.Name(), path)
 }
 
 const (
@@ -223,7 +227,7 @@ type LicenseInspection struct {
 func InspectManagedLicense(install Install) (LicenseInspection, error) {
 	result := LicenseInspection{InstallationPath: LicenseFilePath(install)}
 	if !IsManagedInstallation(install) {
-		return result, fmt.Errorf("not an rticloud-managed installation: %s", install.Path)
+		return result, fmt.Errorf("not a managed Connext runtime: %s", install.Path)
 	}
 	if env := os.Getenv("RTI_LICENSE_FILE"); env != "" {
 		result.Source = environmentLicensePath()
@@ -232,12 +236,16 @@ func InspectManagedLicense(install Install) (LicenseInspection, error) {
 		result.Contents, err = readEnvironmentLicense(result.Source)
 		return result, err
 	}
+	rti, err := rtiRoot()
+	if err != nil {
+		return result, err
+	}
 	canonical, err := managedLicensePath()
 	if err != nil {
 		return result, err
 	}
 	result.CanonicalPath = canonical
-	if err := safeManagedPath(filepath.Dir(filepath.Dir(filepath.Dir(canonical))), filepath.Dir(canonical)); err != nil {
+	if err := safeManagedPath(rti, filepath.Dir(canonical)); err != nil {
 		return result, err
 	}
 	result.Source = canonical
@@ -292,17 +300,29 @@ func previousManagedLicenseSource(current Install) (string, []byte) {
 	}
 	sort.Slice(entries, func(i, j int) bool { return CompareVersion(entries[i].Name(), entries[j].Name()) > 0 })
 	for _, entry := range entries {
-		if !entry.IsDir() || !exactVersionRE.MatchString(entry.Name()) || CompareVersion(entry.Name(), current.Version) >= 0 {
+		if !entry.IsDir() || !exactFourPartVersionRE.MatchString(entry.Name()) || CompareVersion(entry.Name(), current.Version) >= 0 {
 			continue
 		}
-		parts := strings.Split(entry.Name(), ".")
-		candidate := Install{Path: filepath.Join(root, entry.Name(), platformDirectory(), "rti_connext_dds-"+strings.Join(parts[:3], "."))}
-		if !IsManagedInstallation(candidate) {
+		base, err := deriveBaseVersion(entry.Name())
+		if err != nil {
 			continue
 		}
-		path := LicenseFilePath(candidate)
-		if contents, err := readCopyableLicense(path); err == nil {
-			return path, contents
+		hashEntries, err := os.ReadDir(filepath.Join(root, entry.Name()))
+		if err != nil {
+			continue
+		}
+		for _, hashEntry := range hashEntries {
+			if !hashEntry.IsDir() || !shortHashRE.MatchString(hashEntry.Name()) {
+				continue
+			}
+			candidate := Install{Path: filepath.Join(root, entry.Name(), hashEntry.Name(), platformDirectory(), "rti_connext_dds-"+base)}
+			if !IsManagedInstallation(candidate) {
+				continue
+			}
+			path := LicenseFilePath(candidate)
+			if contents, err := readCopyableLicense(path); err == nil {
+				return path, contents
+			}
 		}
 	}
 	return "", nil

@@ -18,37 +18,86 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/spy"
 )
 
+var doctorMinConnextVersion = func() string {
+	if connext.CompareVersion(spy.MinConnextVersion, gateway.MinConnextVersion) > 0 {
+		return spy.MinConnextVersion
+	}
+	return gateway.MinConnextVersion
+}
+
 func localChecks(r *Report, options Options) {
-	install, exists, err := connext.InspectManagedInstallation()
-	c := Check{ID: "managed_connext", Label: "Managed Connext", Status: CheckPass, Message: install.Version + " · installation metadata verified"}
-	if install.Path != "" {
-		c.Details = append(c.Details, detail("Location", install.Path))
-	}
-	if home := os.Getenv("NDDSHOME"); home != "" {
-		c.Details = append(c.Details, detail("NDDSHOME", home), detail("Selection", "These checks describe managed Connext; an external NDDSHOME requires confirmation or --skip-preflight."))
-	} else {
-		c.Details = append(c.Details, detail("Selection", "Managed installation is the default"))
-	}
+	minVersion := doctorMinConnextVersion()
+	status, err := connext.InspectSharedRuntime(minVersion)
+	ownershipPath, ownershipHint := status.TargetOwnershipIssue()
+	c := Check{ID: "managed_connext", Label: "Connext runtime", Status: CheckPass}
+
+	var usable *connext.Install
 	switch {
-	case err != nil && install.Path == "":
-		c.Status, c.Code, c.Message = CheckWarn, "MANAGED_UNAVAILABLE", "Managed installation is unavailable for this platform or home directory"
-		c.Details = append(c.Details, detail("Optional setup", "Gateway/Spy can use an external Connext installation selected interactively."))
 	case err != nil:
-		c.Status, c.Code, c.Message = CheckFail, "CONNEXT_INVALID", "Managed installation is incomplete or its metadata is invalid"
-		c.RequiredAction, c.NextStep = "repair_connext", "Run rticloud gateway or rticloud spy interactively to repair the managed installation."
-	case !exists:
-		c.Status, c.Code, c.Message = CheckWarn, "CONNEXT_MISSING", "Not installed; required for Gateway/Spy using managed Connext"
+		c.Status, c.Code, c.Message = CheckWarn, "MANAGED_UNAVAILABLE", "Shared Connext runtime is unavailable for this platform or home directory"
+		c.Details = append(c.Details, detail("Optional setup", "Gateway/Spy can use an external Connext installation selected interactively."))
+	case ownershipPath != "":
+		c.Status, c.Code, c.Message = CheckFail, "CONNEXT_INVALID", status.TargetProblem
+		if status.Selected != nil {
+			usable = status.Selected
+			c.Status, c.Code = CheckWarn, "CONNEXT_UPDATE_AVAILABLE"
+			c.Message = fmt.Sprintf("%s installed. Update to %s blocked.", usable.Version, status.TargetVersion)
+			c.Details = append(c.Details, detail("Location", usable.Path), detail("Update status", status.TargetProblem))
+		}
+		c.Details = append(c.Details, detail("Ownership file", ownershipPath))
+		c.RequiredAction, c.NextStep = "recover_connext_ownership", ownershipHint
+	case status.UpdateKind == connext.RuntimeUpdateRequired:
+		c.Status, c.Code = CheckFail, "CONNEXT_UPDATE_REQUIRED"
+		if status.FoundIncompatible != "" {
+			c.Message = fmt.Sprintf("%s or later is required. Found %s.", status.MinVersion, status.FoundIncompatible)
+		} else {
+			c.Message = fmt.Sprintf("%s or later is required. No runtime found.", status.MinVersion)
+		}
+		c.RequiredAction, c.NextStep = "update_connext_runtime", "Run rticloud runtime update."
+	case status.Selected != nil && status.UpdateKind == connext.RuntimeUpdateRecommended:
+		usable = status.Selected
+		c.Status, c.Code = CheckWarn, "CONNEXT_UPDATE_AVAILABLE"
+		c.Message = fmt.Sprintf("%s installed. Update to %s recommended.", status.Selected.Version, status.TargetVersion)
+		c.RequiredAction, c.NextStep = "update_connext_runtime", "Run rticloud runtime update."
+		if status.TargetProblem != "" {
+			c.Details = append(c.Details, detail("Update status", status.TargetProblem))
+		}
+		c.Details = append(c.Details, detail("Location", status.Selected.Path))
+	case status.Selected != nil:
+		usable = status.Selected
+		c.Status = CheckPass
+		c.Message = fmt.Sprintf("%s installed.", status.Selected.Version)
+		c.Details = append(c.Details, detail("Location", status.Selected.Path))
+	case status.Damaged:
+		c.Status, c.Code = CheckFail, "CONNEXT_INVALID"
+		c.Message = status.DamagedProblem
+		if c.Message == "" {
+			c.Message = "Connext runtime installation is incomplete or its metadata is invalid."
+		}
+		if status.DamagedPath != "" {
+			c.Details = append(c.Details, detail("Location", status.DamagedPath))
+		}
+		c.RequiredAction, c.NextStep = "update_connext_runtime", fmt.Sprintf("Run rticloud runtime update to install %s.", status.TargetVersion)
+	default:
+		c.Status, c.Code = CheckWarn, "CONNEXT_MISSING"
+		c.Message = fmt.Sprintf("No runtime found. Install %s to use Gateway or Spy.", status.TargetVersion)
+		c.RequiredAction, c.NextStep = "install_connext_runtime", "Run rticloud runtime update."
 		c.Details = append(c.Details, detail("Optional setup", "Installed on first interactive Gateway/Spy setup; not needed for Cloud commands."))
 	}
+	if home := os.Getenv("NDDSHOME"); home != "" {
+		c.Details = append(c.Details, detail("NDDSHOME", home), detail("Selection", "These checks describe the shared Connext runtime; an external NDDSHOME requires confirmation or --skip-preflight."))
+	} else if usable != nil {
+		c.Details = append(c.Details, detail("Selection", "Shared Connext runtime is the default"))
+	}
 	r.add(c)
-	if c.Status != CheckPass {
-		r.add(skip("gateway_tools", "Gateway tools", "Managed installation unavailable", "managed_connext"))
-		r.add(skip("spy_tool", "Spy tool", "Managed installation unavailable", "managed_connext"))
-		r.add(skip("license", "Connext license", "Managed installation unavailable", "managed_connext"))
+	if usable == nil {
+		r.add(skip("gateway_tools", "Gateway tools", "No usable Connext runtime", "managed_connext"))
+		r.add(skip("spy_tool", "Spy tool", "No usable Connext runtime", "managed_connext"))
+		r.add(skip("license", "Connext license", "No usable Connext runtime", "managed_connext"))
 	} else {
-		r.add(toolsCheck(install, "gateway_tools", "Gateway tools", gateway.MinConnextVersion, []string{"rtiroutingservice", "rticollectorservicelite"}))
-		r.add(toolsCheck(install, "spy_tool", "Spy tool", spy.MinConnextVersion, []string{"rtiddsspy"}))
-		r.add(licenseCheck(install, options))
+		r.add(toolsCheck(*usable, "gateway_tools", "Gateway tools", gateway.MinConnextVersion, []string{"rtiroutingservice", "rticollectorservicelite"}))
+		r.add(toolsCheck(*usable, "spy_tool", "Spy tool", spy.MinConnextVersion, []string{"rtiddsspy"}))
+		r.add(licenseCheck(*usable, options))
 	}
 	gatewayPath, spyPath := options.GatewayPath, options.SpyPath
 	if gatewayPath == "" {
@@ -66,7 +115,7 @@ func toolsCheck(install connext.Install, id, label, minimum string, tools []stri
 	for _, tool := range tools {
 		if err := connext.ValidateManagedTool(install, tool, minimum); err != nil {
 			c.Status, c.Code, c.Message = CheckFail, "CONNEXT_COMPONENT_INVALID", "Required launcher missing, invalid, or Connext version too old"
-			c.RequiredAction, c.NextStep = "repair_connext", "Run rticloud gateway or rticloud spy interactively to repair the managed installation."
+			c.RequiredAction, c.NextStep = "update_connext_runtime", "Run rticloud runtime update."
 			c.Details = append(c.Details, detail(tool, "Failed · "+connext.Executable(install.Path, tool)))
 		} else {
 			c.Details = append(c.Details, detail(tool, "OK"))

@@ -27,6 +27,7 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/auth"
 	"github.com/realtimeinnovations/connext-cloud-cli/config"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext/connexttest"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 )
 
@@ -52,13 +53,10 @@ func fixtureLicensePath(home string) string {
 
 func fixture(t *testing.T) (Options, string, connext.Install) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "LocalAppData"))
-	oldHome, oldPlatform, oldPaths := connext.UserHomeDir, connext.Platform, rtipaths.UserHomeDir
-	connext.UserHomeDir = func() (string, error) { return home, nil }
-	connext.Platform = func() (string, string) { return runtime.GOOS, runtime.GOARCH }
+	home := connexttest.Home(t)
+	oldPaths := rtipaths.UserHomeDir
 	rtipaths.UserHomeDir = connext.UserHomeDir
-	t.Cleanup(func() { connext.UserHomeDir, connext.Platform, rtipaths.UserHomeDir = oldHome, oldPlatform, oldPaths })
+	t.Cleanup(func() { rtipaths.UserHomeDir = oldPaths })
 	t.Setenv("NDDSHOME", "")
 	t.Setenv("RTI_LICENSE_FILE", "")
 	t.Setenv("PATH", "")
@@ -69,14 +67,7 @@ func fixture(t *testing.T) (Options, string, connext.Install) {
 	manager.Env = func(string) string { return "" }
 	manager.OpenBrowser = func(string) error { t.Fatal("browser opened"); return nil }
 	writeFile(t, manager.TokenPath, `{"access_token":"SECRET_SAVED","expires_at":"2026-10-04T20:00:00Z"}`)
-	path, err := connext.ManagedInstallationPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(path, "rti_versions.xml"), `<rti><host><base_version>7.7.0.1</base_version><install_dirname>rti_connext_dds-7.7.0</install_dirname></host></rti>`)
-	for _, tool := range []string{"rtiroutingservice", "rticollectorservicelite", "rtiddsspy"} {
-		writeFile(t, connext.Executable(path, tool), "launcher")
-	}
+	path := connexttest.Seed(t, "7.7.0.2", "rticloud")
 	license := "FEATURE RTIPRO RTI 4. 12-oct-2026 0 SIGN=SECRET_LICENSE\nFEATURE RTISECURITY RTI 5. 12-oct-2026 0 SIGN=SECRET_LICENSE\nFEATURE RTIRWT RTI 6. 12-oct-2026 0 SIGN=SECRET_LICENSE"
 	writeFile(t, fixtureLicensePath(home), license)
 	writeFile(t, filepath.Join(path, "rti_license.dat"), license)
@@ -90,7 +81,7 @@ func fixture(t *testing.T) (Options, string, connext.Install) {
 		}
 		return response(200, `{"databuses":{}}`), nil
 	})}}
-	return options, home, connext.Install{Path: path, Version: "7.7.0.1"}
+	return options, home, connext.Install{Path: path, Version: "7.7.0.2"}
 }
 func check(t *testing.T, r Report, id string) Check {
 	t.Helper()
@@ -318,7 +309,7 @@ func TestLocalFailuresRemainScoped(t *testing.T) {
 	writeFile(t, o.GatewayPath, "[invalid: yaml")
 	os.Remove(o.SpyPath)
 	r := Run(context.Background(), o)
-	if check(t, r, "managed_connext").Status != "pass" || check(t, r, "gateway_tools").Status != "pass" || check(t, r, "spy_tool").Status != "fail" || check(t, r, "gateway_config").Status != "fail" || check(t, r, "spy_config").Status != "skip" {
+	if check(t, r, "managed_connext").Status != "fail" || check(t, r, "gateway_tools").Status != "skip" || check(t, r, "spy_tool").Status != "skip" || check(t, r, "gateway_config").Status != "fail" || check(t, r, "spy_config").Status != "skip" {
 		t.Fatal(r)
 	}
 	if r.ExitCode != 1 {
@@ -334,7 +325,7 @@ func TestLocalFailuresRemainScoped(t *testing.T) {
 
 func TestSymlinkedManagedChildBlocksManagedChecks(t *testing.T) {
 	o, home, _ := fixture(t)
-	rtiRoot := filepath.Join(rtipaths.Root(home, runtime.GOOS, os.Getenv("LOCALAPPDATA")), "rticloud")
+	rtiRoot := filepath.Join(rtipaths.Root(home, runtime.GOOS, os.Getenv("LOCALAPPDATA")), "installations")
 	target := filepath.Join(home, "rti-target")
 	if err := os.Rename(rtiRoot, target); err != nil {
 		t.Fatal(err)
@@ -345,8 +336,8 @@ func TestSymlinkedManagedChildBlocksManagedChecks(t *testing.T) {
 	before := snapshot(t, target)
 	r := Run(context.Background(), o)
 	c := check(t, r, "managed_connext")
-	if c.Status != CheckFail || c.Code != "CONNEXT_INVALID" || c.RequiredAction != "repair_connext" {
-		t.Fatalf("symlinked managed child should block installation: %+v", c)
+	if c.Status != CheckFail || c.Code != "CONNEXT_INVALID" || c.RequiredAction != "update_connext_runtime" {
+		t.Fatalf("symlinked installations directory should block installation: %+v", c)
 	}
 	if r.Healthy || r.ExitCode != 1 {
 		t.Fatalf("expected unhealthy report with exit 1: %+v", r)
@@ -366,9 +357,18 @@ func TestMissingAndIncompleteInstallation(t *testing.T) {
 	for _, marker := range []bool{false, true} {
 		t.Run(map[bool]string{false: "missing", true: "incomplete"}[marker], func(t *testing.T) {
 			o, _, install := fixture(t)
-			os.RemoveAll(install.Path)
 			if marker {
-				writeFile(t, filepath.Join(filepath.Dir(install.Path), ".rticloud-installing"), "pending")
+				path := filepath.Join(filepath.Dir(install.Path), connext.InstallationOwnershipFile)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(install.Path); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, path, strings.Replace(string(data), `"ready"`, `"installing"`, 1))
+			} else if err := os.RemoveAll(filepath.Dir(install.Path)); err != nil {
+				t.Fatal(err)
 			}
 			r := Run(context.Background(), o)
 			want := CheckWarn

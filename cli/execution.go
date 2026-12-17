@@ -18,6 +18,7 @@ import (
 	"github.com/realtimeinnovations/connext-cloud-cli/commands"
 	"github.com/realtimeinnovations/connext-cloud-cli/config"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/clierror"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/connext"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/doctor"
 	"github.com/spf13/cobra"
 )
@@ -78,7 +79,9 @@ func executionFailure(err error, jsonOutput, invoked bool) error {
 		return completed
 	}
 	typed := clierror.From(err)
-	if errors.Is(err, config.ErrNotConfigured) {
+	if connext.IsRequiredUpdateError(err) {
+		typed = &clierror.Error{Code: clierror.CodeConnextUpdateRequired, Message: err.Error(), RequiredAction: "update_connext_runtime", Cause: err}
+	} else if errors.Is(err, config.ErrNotConfigured) {
 		typed = &clierror.Error{Code: clierror.CodeConfigRequired, Message: err.Error(), RequiredAction: "configure_region", Cause: err}
 	} else if !invoked && typed.Code == clierror.CodeCommandFailed {
 		typed = &clierror.Error{Code: clierror.CodeInvalidArgument, Message: err.Error(), Cause: err}

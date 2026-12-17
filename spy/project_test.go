@@ -262,7 +262,7 @@ func TestValidateConnextRequiresRTIDdsSpy77(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := ValidateConnextInstall(install)
-	if err == nil || !strings.Contains(err.Error(), "requires Connext Pro 7.7.0 or newer") {
+	if err == nil || !strings.Contains(err.Error(), "requires Connext Pro 7.7.0.1 or newer") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -289,7 +289,7 @@ func TestRunSpyWritesRuntimeLogAndStatistics(t *testing.T) {
 <dds><qos_library name="app_1_qos_lib"><qos_profile name="app_1_qos_profile" is_default_qos="true"/></qos_library></dds>`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	install := filepath.Join(tmpDir, ".rti", "rticloud", "installations", "7.7.0.1", "linux_x64", "rti_connext_dds-7.7.0")
+	install := filepath.Join(tmpDir, ".rti", "installations", "7.7.0.2", "abcdef123456", "linux_x64", "rti_connext_dds-7.7.0")
 	t.Setenv("RTICLOUD_TEST_LICENSE", filepath.Join(tmpDir, ".rti", "rticloud", "licenses", "rti_license.dat"))
 	binDir := filepath.Join(install, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
