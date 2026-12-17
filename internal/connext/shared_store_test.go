@@ -110,7 +110,7 @@ func TestStudioBidirectionalReuseAndAdoptionClearsPendingRemoval(t *testing.T) {
 	}
 	paths := artifact.sharedPaths(root)
 	dir := writeManagedFixture(t, paths.Prefix, artifact.version)
-	// Add payload directories Studio relies on so we verify CLI does not prune them.
+	// Adoption must preserve even optional directories that a fresh CLI install trims.
 	for _, sub := range []string{"doc", "lib", "include"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			t.Fatal(err)
