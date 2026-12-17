@@ -74,6 +74,17 @@ func installerJunction(t *testing.T, link, target string) {
 	}
 }
 
+func resolvedJunctionTarget(t *testing.T, dir string) string {
+	t.Helper()
+	// Windows runners can use an 8.3 alias in TEMP. Expand only the
+	// existing fixture base, before appending any generated paths.
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
 func TestInstallerHelperRelocatedRoot(t *testing.T) {
 	managedTestEnvironment(t)
 	local := os.Getenv("LOCALAPPDATA")
@@ -91,8 +102,9 @@ func TestInstallerHelperRelocatedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths, err := helperPathsAt(a, local)
-	if err != nil || paths != a.sharedPaths(root) || paths.InstallationsRoot != filepath.Join(base, "installations") {
-		t.Fatalf("caller root %q, helper paths %+v: %v", root, paths, err)
+	wantRoot := filepath.Join(resolvedJunctionTarget(t, base), "installations")
+	if err != nil || paths != a.sharedPaths(root) || paths.InstallationsRoot != wantRoot {
+		t.Fatalf("caller root %q, helper paths %+v, want root %q: %v", root, paths, wantRoot, err)
 	}
 	if err := withInstallationLock(root, func() error {
 		if err := prepareSharedInstallation(a.sharedPaths(root), CLIConsumerID); err != nil {
@@ -120,8 +132,9 @@ func TestInstallerHelperRelocatedAncestor(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths, err := helperPathsAt(a, local)
-	if err != nil || paths.InstallationsRoot != filepath.Join(target, ".rti", "installations") {
-		t.Fatalf("unexpected root for relocated LocalAppData: %q, %v", paths.InstallationsRoot, err)
+	wantRoot := filepath.Join(resolvedJunctionTarget(t, target), ".rti", "installations")
+	if err != nil || paths.InstallationsRoot != wantRoot {
+		t.Fatalf("root for relocated LocalAppData %q, want %q: %v", paths.InstallationsRoot, wantRoot, err)
 	}
 	installerJunction(t, filepath.Join(target, ".rti"), filepath.Join(target, "missing"))
 	if _, err := helperPathsAt(a, local); err == nil {
@@ -150,7 +163,7 @@ func TestInstallerHelperRelocatedCache(t *testing.T) {
 			installerJunction(t, dir, base)
 			body := []byte("cached installer fixture")
 			a := installerArtifact{url: "https://example.invalid/test.exe", sha256: fmt.Sprintf("%x", sha256.Sum256(body))}
-			target := filepath.Join(base, a.sha256+"-test.exe")
+			target := filepath.Join(resolvedJunctionTarget(t, base), a.sha256+"-test.exe")
 			if err := os.WriteFile(target, body, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +172,7 @@ func TestInstallerHelperRelocatedCache(t *testing.T) {
 			})}
 			caller, err := cachedInstaller(t.Context(), a.url, a.sha256, client, io.Discard)
 			if err != nil || caller != target {
-				t.Fatalf("caller cache path %q: %v", caller, err)
+				t.Fatalf("caller cache path %q, want %q: %v", caller, target, err)
 			}
 			resolve := func() (string, error) {
 				if cache == "temp" {
