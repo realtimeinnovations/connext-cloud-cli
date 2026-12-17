@@ -473,6 +473,9 @@ func installSharedArtifact(options DiscoveryOptions, artifact installerArtifact,
 				Consumers:     []string{},
 			}
 		}
+		for _, warning := range pruneManagedInstallation(paths.Directory, artifact, options) {
+			fmt.Fprintf(logFile, "WARNING: %v\n", warning)
+		}
 		ownership.State = "ready"
 		ownership.AddConsumer(CLIConsumerID)
 		ownership.ClearPendingRemoval()

@@ -238,12 +238,10 @@ echo installed
 				if err != nil || result.Version != installerVersion {
 					t.Fatalf("%#v %v", result, err)
 				}
-				// Shared installations must NOT be pruned.
-				if _, err := os.Stat(filepath.Join(result.Path, "doc")); err != nil {
-					t.Fatal("shared installation should keep doc directory intact")
-				}
-				if _, err := os.Stat(filepath.Join(result.Path, "lib")); err != nil {
-					t.Fatal("shared installation should keep lib directory intact")
+				for _, name := range []string{"doc", "lib"} {
+					if _, err := os.Lstat(filepath.Join(result.Path, name)); !os.IsNotExist(err) {
+						t.Fatalf("%s was not trimmed: %v", name, err)
+					}
 				}
 				meta, metaErr := readInstallationOwnership(paths.Prefix)
 				if metaErr != nil || meta == nil || !meta.HasConsumer(CLIConsumerID) {
@@ -260,6 +258,11 @@ echo installed
 				}
 			} else if err == nil {
 				t.Fatal("expected failure")
+			}
+			if scenario == "metadata" {
+				if _, err := os.Stat(filepath.Join(paths.Directory, "doc")); err != nil {
+					t.Fatalf("invalid installation modified before validation: %v", err)
+				}
 			}
 			if scenario == "repair" || scenario == "repair-exit" {
 				if _, err := os.Stat(filepath.Join(repairedDirectory, "incomplete")); !os.IsNotExist(err) {
