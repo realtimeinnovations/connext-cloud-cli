@@ -17,8 +17,13 @@ import (
 	"time"
 
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/fileoutput"
+	"github.com/realtimeinnovations/connext-cloud-cli/internal/rtipaths"
 	"github.com/realtimeinnovations/connext-cloud-cli/internal/terminal"
 )
+
+func installerCacheName(url, digest string) string {
+	return strings.ToLower(digest) + "-" + filepath.Base(url)
+}
 
 // Cached installers are always verified before reuse. Partial downloads never
 // occupy the cache filename. The part file and final file share a filesystem.
@@ -42,7 +47,7 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 			return "", err
 		}
 	}
-	target := filepath.Join(directory, fmt.Sprintf("%s-%s", strings.ToLower(digest), filepath.Base(url)))
+	target := filepath.Join(directory, installerCacheName(url, digest))
 	if _, err := fileoutput.StatFile(target); err == nil {
 		if verifyInstallerContext(ctx, target, digest) == nil {
 			fmt.Fprintln(out, "Using verified cached Connext installer.")
@@ -119,7 +124,7 @@ func cachedInstaller(ctx context.Context, url, digest string, client *http.Clien
 }
 
 func writableDownloadDirectory(directory string) (string, error) {
-	directory, err := fileoutput.ResolveDirectory(directory)
+	directory, err := rtipaths.ResolveBaseDirectory(directory)
 	if err != nil {
 		return "", err
 	}

@@ -35,7 +35,38 @@ func ResolveRoot(home, platform, localAppData string) (string, error) {
 	if !filepath.IsAbs(home) || !filepath.IsAbs(root) {
 		return "", fmt.Errorf("determine RTI directory: path is not absolute: %s", root)
 	}
-	return fileoutput.ResolveDirectory(root)
+	return ResolveBaseDirectory(root)
+}
+
+// ResolveBaseDirectory accepts relocation of the shared RTI and installer
+// cache bases only. Never use it on generated directories or filenames.
+func ResolveBaseDirectory(path string) (string, error) {
+	resolved, err := fileoutput.ResolveDirectory(path)
+	if err == nil || runtime.GOOS != "windows" || !filepath.IsAbs(path) {
+		return resolved, err
+	}
+	// Go reports Windows junctions as ModeIrregular, so EvalSymlinks
+	// doesn't follow them. Only follow a readable, live directory junction.
+	path = filepath.Clean(path)
+	for dir := path; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		info, statErr := os.Lstat(dir)
+		if statErr != nil || info.Mode()&os.ModeIrregular == 0 {
+			continue
+		}
+		target, linkErr := os.Readlink(dir)
+		if linkErr != nil || !filepath.IsAbs(target) {
+			return "", err
+		}
+		if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
+			return "", err
+		}
+		suffix, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			return "", relErr
+		}
+		return fileoutput.ResolveDirectory(filepath.Join(target, suffix))
+	}
+	return "", err
 }
 
 func CloudRoot() (string, error) {

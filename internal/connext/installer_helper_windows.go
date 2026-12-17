@@ -100,9 +100,8 @@ func parentPipe(parent windows.Handle, value string, access uint32) (*os.File, e
 
 func checkInstallRequest(paths sharedInstallationPaths, pid int) error {
 	owner := filepath.Join(paths.InstallationsRoot, InstallationLockDirName, "owner.json")
-	root := filepath.Dir(filepath.Dir(paths.InstallationsRoot))
 	for _, path := range []string{owner, filepath.Join(paths.Prefix, InstallationOwnershipFile), paths.Directory} {
-		if err := safeManagedPath(root, path); err != nil {
+		if err := safeManagedPath(paths.InstallationsRoot, path); err != nil {
 			return err
 		}
 	}
@@ -140,9 +139,9 @@ func runElevatedInstaller(ctx context.Context, pid int, cache string, log io.Wri
 	if err != nil {
 		return err
 	}
-	installer := helperCachePath(a, cache)
-	if !filepath.IsAbs(installer) {
-		return errors.New("invalid installer cache location")
+	installer, err := helperCachePath(a, cache)
+	if err != nil {
+		return err
 	}
 	// Deny writes and deletion during re-verification and launch.
 	locked, err := windows.CreateFile(windows.StringToUTF16Ptr(installer), windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
